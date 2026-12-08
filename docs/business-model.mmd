@@ -1,0 +1,349 @@
+---
+config:
+  layout: elk
+---
+erDiagram
+    %% 业务模型 ER 图：业务实体、关系与关键字段，跨版本有效（2026-12-07 用户审定）
+    %% 改动走版本提案；网页查看器 business-model.html 由 scripts/er_viewer.py 生成，改完重新生成
+    %% 业务规则见 docs/business-rules.md（按编号引用）
+    %% 线型：实线 = 归属（子表属于父表）；虚线 = 引用（传导/复核、起算依据、型号）
+    %% 合同层：合同的当前整合版本（原合同叠加全部补充合同、修订协议），直接可用，不需要再整合
+    %% 订单层：执行标准，必须填全；明细、批次、付款节点每行用 source 标来源
+    %%   order 订单写明 / contract 从合同传导 / contract_and_order 必须结合两者才能得出
+    %% 版本与变更：*_VERSION 每份文件（或每次重算）一个版本；*_CHANGE 记每个版本改了哪些行（改前/改后）
+    %% 事实：生产、出运（销售运营的要求 + 物流的预计与实际）、交付事件、请款、到账
+    %% 状态（未付/已付、待发/已发、逾期、计划是否可执行）不存，由约定与事实算出
+    %% 图中不画线的外键：详细表的 version_id（引入该行的版本）；国家、币种指向代码表 COUNTRY、CURRENCY
+    %% 图中不画的列：只为实现服务的列（复合外键用的冗余列、created_at），清单见当期版本提案
+    %% 枚举：贸易术语只能取 Incoterms 2020 的 11 个值 EXW FCA FAS FOB CFR CIF CPT CIP DAP DPU DDP
+
+    %% ---------- 主数据 ----------
+    PROJECT ||--o{ CONTRACT : "包含"
+    PROJECT ||--o{ CUSTOMER_ORDER : "包含"
+    CUSTOMER ||--o{ CONTRACT : "签订"
+    CUSTOMER ||--o{ CUSTOMER_ORDER : "下单"
+    PRODUCT ||..o{ CONTRACT_ITEM : "型号"
+    PRODUCT ||..o{ ORDER_ITEM : "型号"
+    PRODUCT ||..o{ PRODUCTION_LINE : "型号"
+
+    %% ---------- 合同层（规则与框架） ----------
+    CONTRACT ||--|{ CONTRACT_VERSION : "1:N 文件版本（原合同 = 1）"
+    CONTRACT_VERSION ||--o{ CONTRACT_CHANGE : "1:N 本版本改动的行"
+    CONTRACT ||--o{ CONTRACT_ITEM : "1:N 标的明细"
+    CONTRACT ||--o{ CONTRACT_DELIVERY : "1:N 交付批次"
+    CONTRACT_DELIVERY ||--|{ CONTRACT_DELIVERY_LINE : "1:N 批次内各行数量"
+    CONTRACT_ITEM ||--o{ CONTRACT_DELIVERY_LINE : "1:N"
+    CONTRACT ||--o{ CONTRACT_PAYMENT_TERM : "1:N 付款条款（规则）"
+    CONTRACT_DELIVERY |o..o{ CONTRACT_PAYMENT_TERM : "条款只适用于指定的一批"
+    CONTRACT_PAYMENT_TERM |o..o{ CONTRACT_DELIVERY : "交期从某期款到账起算"
+
+    %% ---------- 订单层（执行标准） ----------
+    CONTRACT |o..o{ CUSTOMER_ORDER : "依据合同下单"
+    CUSTOMER_ORDER ||--|{ ORDER_VERSION : "1:N 版本（原订单 = 1）"
+    CONTRACT_VERSION |o..o{ ORDER_VERSION : "因合同版本生成或重算"
+    ORDER_VERSION ||--o{ ORDER_CHANGE : "1:N 本版本改动的行"
+    CUSTOMER_ORDER ||--|{ ORDER_ITEM : "1:N 订单明细"
+    CUSTOMER_ORDER ||--|{ ORDER_DELIVERY : "1:N 交付批次"
+    ORDER_DELIVERY ||--|{ ORDER_DELIVERY_LINE : "1:N 批次内各行数量"
+    ORDER_ITEM ||--|{ ORDER_DELIVERY_LINE : "1:N"
+    CUSTOMER_ORDER ||--|{ ORDER_PAYMENT_NODE : "1:N 付款节点（具体到批次与金额）"
+    ORDER_DELIVERY |o..o{ ORDER_PAYMENT_NODE : "节点属于某一批"
+    ORDER_PAYMENT_NODE |o..o{ ORDER_DELIVERY : "交期从某节点到账起算"
+    CONTRACT_ITEM |o..o{ ORDER_ITEM : "传导/复核"
+    CONTRACT_DELIVERY |o..o{ ORDER_DELIVERY : "传导/复核"
+    CONTRACT_PAYMENT_TERM |o..o{ ORDER_PAYMENT_NODE : "传导/复核（一条规则可展开为多个节点）"
+
+    %% ---------- 事实：生产 ----------
+    PROJECT ||--o{ PRODUCTION_ORDER : "项目内统一排产"
+    PRODUCTION_ORDER ||--|{ PRODUCTION_LINE : "1:N 按产品聚合"
+    PRODUCTION_LINE ||--|{ PRODUCTION_ALLOCATION : "1:N 分配到各订单批次明细"
+    ORDER_DELIVERY_LINE ||--o{ PRODUCTION_ALLOCATION : "1:N"
+
+    %% ---------- 事实：出运与交付 ----------
+    PROJECT ||--o{ SHIPMENT : "项目内统一出运"
+    SHIPMENT ||--|{ SHIPMENT_BATCH : "1:N 一次出运可合并多批"
+    ORDER_DELIVERY ||--o| SHIPMENT_BATCH : "1:0..1 一批只在一次出运中"
+    ORDER_DELIVERY ||--o{ DELIVERY_EVENT : "1:N 安装/上线/验收"
+
+    %% ---------- 事实：收款 ----------
+    ORDER_PAYMENT_NODE ||--o{ PAYMENT_REQUEST : "1:N 请款（可多次）"
+    CUSTOMER ||--o{ PAYMENT_RECEIPT : "1:N 到账（一笔只来自一个客户）"
+    PAYMENT_RECEIPT ||--|{ RECEIPT_ALLOCATION : "1:N 一笔到账分给多个节点"
+    ORDER_PAYMENT_NODE ||--o{ RECEIPT_ALLOCATION : "1:N 一个节点可分笔到账"
+
+    PROJECT {
+        bigint id PK
+        text code UK "项目编号"
+        text name "项目名称"
+        text awaiting "用户确认的待补文件：contract / order；空 = 没有（规则 4.1、6.2）"
+    }
+
+    CUSTOMER {
+        bigint id PK
+        text name "客户名称"
+        char country FK "注册国家（三位字母代码）"
+        text tax_id "税号，可空"
+    }
+
+    PRODUCT {
+        bigint id PK
+        text model UK "我方型号/编码"
+        text name "品名"
+        text product_type "goods 货物 / software 软件 / service 部署与服务 / engineering 工程"
+    }
+
+    COUNTRY {
+        char code PK "ISO 3166-1 三位字母代码，如 CHN、PER"
+        text name_zh "中文名"
+        text name_en "英文名"
+    }
+
+    CURRENCY {
+        char code PK "ISO 4217 三位字母代码，如 USD、PEN"
+        text name_zh "中文名"
+    }
+
+    CONTRACT {
+        bigint id PK
+        bigint project_id FK
+        bigint customer_id FK
+        text contract_no "合同号（客户 + 合同号唯一）"
+        char country FK "业务国家（交货目的国），默认取客户国家"
+        char currency FK "币种"
+        decimal total_amount "整合后总额（含税）；没有固定数量的合同为金额上限"
+        date valid_from "有效期，可空"
+        date valid_until "有效期，可空"
+        text incoterm "贸易术语（枚举），可空"
+        text delivery_place "默认交付地点（贸易术语后写明的地点）"
+    }
+
+    CONTRACT_VERSION {
+        bigint id PK
+        bigint contract_id FK
+        int version_no "1 = 原合同，每份补充合同/修订协议 +1"
+        text doc_no "本文件自己的编号"
+        text doc_title "文件上的名称：合同/补充协议/修订协议……"
+        date signed_date "空 = 未签"
+    }
+
+    CONTRACT_CHANGE {
+        bigint id PK
+        bigint contract_version_id FK
+        text table_name "改的是哪张表"
+        bigint row_id "改的是哪一行"
+        text change_type "added / modified / removed"
+        jsonb before "改前的整行，新增时为空"
+        jsonb after "改后的整行，删除时为空"
+    }
+
+    CONTRACT_ITEM {
+        bigint id PK
+        bigint contract_id FK
+        bigint product_id FK
+        bigint version_id FK "引入本行的版本"
+        int line_no "整合后合同内的行号（合同内唯一）"
+        text description "合同上的品名规格原文"
+        decimal quantity "空 = 合同只定价格，数量由订单定"
+        decimal unit_price "含税"
+        decimal amount "含税"
+    }
+
+    CONTRACT_DELIVERY {
+        bigint id PK
+        bigint contract_id FK
+        bigint version_id FK "引入本批的版本"
+        int batch_no "第几批（合同内唯一）"
+        date due_date "写明日期时"
+        text due_anchor "相对交期的起算事件"
+        int due_offset_days "起算事件后天数"
+        bigint anchor_payment_term_id FK "起算事件为某期款到账时，指向那一期"
+        text delivery_place "仅当合同为这一批另定地点时填写；空 = 合同默认地点"
+    }
+
+    CONTRACT_DELIVERY_LINE {
+        bigint id PK
+        bigint contract_delivery_id FK
+        bigint contract_item_id FK
+        decimal quantity
+    }
+
+    CONTRACT_PAYMENT_TERM {
+        bigint id PK
+        bigint contract_id FK
+        bigint version_id FK "引入本条的版本"
+        int seq "第几期"
+        text payment_type "advance 预付款 / pre_shipment 发货前款 / on_delivery 到货款 / on_acceptance 验收款 / progress 进度款 / other 其他"
+        text name "文件中的叫法"
+        text applies_to "each_order 每张订单 / each_batch 每一批 / one_batch 指定的一批"
+        bigint contract_delivery_id FK "applies_to = one_batch 时指向那一批"
+        text amount_method "percent 按比例 / fixed 固定金额 / balance 余款"
+        decimal percent "可空"
+        decimal amount "可空；文件写明时记录"
+        text anchor_event "起算事件"
+        int offset_days "起算事件后天数"
+        text method "付款方式（只记录）"
+    }
+
+    CUSTOMER_ORDER {
+        bigint id PK
+        bigint project_id FK
+        bigint customer_id FK
+        bigint contract_id FK "无合同的独立订单为空"
+        text kind "customer 客户下达 / contract 由合同生成（客户不另下订单）"
+        text order_no "客户订单号；由合同生成的为空"
+        char country FK "业务国家"
+        char currency FK
+        decimal total_amount "含税"
+        text incoterm "贸易术语（枚举）"
+        text delivery_place "默认交付地点（订单写明或从合同传导）"
+    }
+
+    ORDER_VERSION {
+        bigint id PK
+        bigint order_id FK
+        int version_no "1 = 原订单；每次改单或因合同变更重算 +1"
+        text doc_ref "改单文件上的编号或版本标记，可空"
+        date issued_date "本版本下达日期；由合同生成的取签约日"
+        bigint contract_version_id FK "由合同版本生成或重算时"
+    }
+
+    ORDER_CHANGE {
+        bigint id PK
+        bigint order_version_id FK
+        text table_name
+        bigint row_id
+        text change_type "added / modified / removed"
+        jsonb before
+        jsonb after
+    }
+
+    ORDER_ITEM {
+        bigint id PK
+        bigint order_id FK
+        bigint product_id FK
+        bigint contract_item_id FK "依据的合同行"
+        bigint version_id FK "引入本行的版本"
+        int line_no "订单内行号（订单内唯一）"
+        text description "订单上的品名规格原文"
+        decimal quantity
+        decimal unit_price "含税"
+        decimal amount "含税"
+        text source "order / contract / contract_and_order"
+    }
+
+    ORDER_DELIVERY {
+        bigint id PK
+        bigint order_id FK
+        bigint contract_delivery_id FK "依据的合同批次"
+        bigint version_id FK
+        int batch_no "订单内唯一"
+        date due_date "在贸易术语规定的交付点完成交付的期限；起算事件发生后算出"
+        text due_anchor
+        int due_offset_days
+        bigint anchor_payment_node_id FK "起算事件为某节点到账时"
+        text delivery_place "仅当这一批另定地点时填写；空 = 订单默认地点"
+        text source
+    }
+
+    ORDER_DELIVERY_LINE {
+        bigint id PK
+        bigint order_delivery_id FK
+        bigint order_item_id FK
+        decimal quantity
+    }
+
+    ORDER_PAYMENT_NODE {
+        bigint id PK
+        bigint order_id FK
+        bigint contract_payment_term_id FK "依据的合同条款"
+        bigint version_id FK
+        bigint order_delivery_id FK "属于哪一批；空 = 整张订单"
+        int seq
+        text payment_type
+        text name
+        decimal percent "可空"
+        decimal amount "应收金额（必填）"
+        text anchor_event
+        int offset_days
+        date due_date "起算事件发生后算出"
+        text method
+        text source
+    }
+
+    PRODUCTION_ORDER {
+        bigint id PK
+        bigint project_id FK
+        text production_no "下给生产部门的生产订单号"
+        date issued_on "下达日期"
+        date required_by "要求完成日期"
+        date completed_on "实际完成（含出厂检验）日期"
+    }
+
+    PRODUCTION_LINE {
+        bigint id PK
+        bigint production_order_id FK
+        bigint product_id FK
+        text spec_note "特殊要求；有特殊要求的单独成行"
+        decimal quantity "聚合数量 = 分配之和"
+    }
+
+    PRODUCTION_ALLOCATION {
+        bigint id PK
+        bigint production_line_id FK
+        bigint order_delivery_line_id FK
+        decimal quantity
+    }
+
+    SHIPMENT {
+        bigint id PK
+        bigint project_id FK
+        text shipment_no UK "我方出运编号"
+        date requested_on "要求：向物流提出出运要求的日期"
+        date etd "物流预计：货物交出（开船）日"
+        date eta "物流预计：到达目的港日"
+        text bl_no "实际：提单/运单号"
+        date shipped_on "实际：货物交出日（装船为提单装船日；交承运人；EXW 为备妥待提日）"
+        date arrived_on "实际：到达目的港日"
+        date customs_cleared_on "实际：进口清关完成日（仅 DDP）"
+    }
+
+    SHIPMENT_BATCH {
+        bigint id PK
+        bigint shipment_id FK
+        bigint order_delivery_id FK "一批只在一次出运中（唯一）"
+        date required_delivery_date "要求：销售运营要求在交付点完成交付的日期"
+        date est_delivered_on "物流预计：送达指定地点日（仅 D 组术语）"
+        date delivered_on "实际：送达指定地点日（仅 D 组术语）"
+    }
+
+    DELIVERY_EVENT {
+        bigint id PK
+        bigint order_delivery_id FK
+        text event_type "installed 安装完成 / commissioned 上线投运 / accepted 验收；每批每种最多一次"
+        date occurred_on
+        text ref_no "验收单号等"
+        text note "如：验收有遗留问题"
+    }
+
+    PAYMENT_REQUEST {
+        bigint id PK
+        bigint order_payment_node_id FK
+        date requested_on "请款日（发出发票等材料）"
+        text invoice_no "发票号"
+    }
+
+    PAYMENT_RECEIPT {
+        bigint id PK
+        bigint customer_id FK
+        date received_on "到账日"
+        char currency FK
+        decimal amount "到账金额（到多少记多少）"
+        text bank_ref "银行流水号"
+    }
+
+    RECEIPT_ALLOCATION {
+        bigint id PK
+        bigint receipt_id FK
+        bigint order_payment_node_id FK
+        decimal amount "分给该节点的金额"
+    }
