@@ -13,6 +13,7 @@ from datetime import datetime
 from sqlalchemy import CHAR, BigInteger, CheckConstraint, DateTime, ForeignKey, Identity, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
+from sales_ops.business.vocab import Awaiting, ProductType, enum_check
 from sales_ops.db import Base
 
 # 外键的删除规则
@@ -62,6 +63,17 @@ class Currency(Base):
 # ---------- 主数据 ----------
 
 
+class Project(Base):
+    __tablename__ = "project"
+    __table_args__ = (not_blank("code"), enum_check("awaiting", Awaiting))
+
+    id: Mapped[int] = _id()
+    code: Mapped[str] = mapped_column(Text, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    awaiting: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
 class Customer(Base):
     __tablename__ = "customer"
 
@@ -71,4 +83,15 @@ class Customer(Base):
         CODE, ForeignKey("country.code", ondelete=RESTRICT), index=True
     )
     tax_id: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Product(Base):
+    __tablename__ = "product"
+    __table_args__ = (not_blank("model"), enum_check("product_type", ProductType))
+
+    id: Mapped[int] = _id()
+    model: Mapped[str] = mapped_column(Text, unique=True)
+    name: Mapped[str] = mapped_column(Text)
+    product_type: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
