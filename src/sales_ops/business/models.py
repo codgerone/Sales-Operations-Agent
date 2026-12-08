@@ -8,12 +8,39 @@
 - 不定义 relationship：写入方按层 flush 取得 id，跨行的一致性由约束保证。
 """
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import CHAR, BigInteger, CheckConstraint, DateTime, ForeignKey, Identity, Text, func
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Identity,
+    Integer,
+    Numeric,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sales_ops.business.vocab import Awaiting, ProductType, enum_check
+from sales_ops.business.vocab import (
+    AmountMethod,
+    AnchorEvent,
+    AppliesTo,
+    Awaiting,
+    ChangeType,
+    Incoterm,
+    PaymentType,
+    ProductType,
+    enum_check,
+)
 from sales_ops.db import Base
 
 # 外键的删除规则
@@ -21,6 +48,10 @@ CASCADE = "CASCADE"
 RESTRICT = "RESTRICT"
 
 CODE = CHAR(3)  # ISO 三位字母代码
+MONEY = Numeric(18, 2)  # 金额
+PRICE = Numeric(18, 6)  # 单价
+QUANTITY = Numeric(18, 3)  # 数量
+PERCENT = Numeric(7, 4)  # 百分比，30.0000 = 30%
 
 
 def _id() -> Mapped[int]:
@@ -29,6 +60,56 @@ def _id() -> Mapped[int]:
 
 def _created_at() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+def _fk(target: str, ondelete: str, *, nullable: bool = False, index: bool = True) -> Any:
+    """单列外键。index=False 只用于已被某个唯一约束的首列覆盖的外键列（最左前缀可用于查找）。"""
+    return mapped_column(
+        BigInteger, ForeignKey(target, ondelete=ondelete), nullable=nullable, index=index
+    )
+
+
+def _code_fk(target: str) -> Any:
+    return mapped_column(CODE, ForeignKey(target, ondelete=RESTRICT), index=True)
+
+
+def same_document_fk(
+    owner: str, column: str, target: str, *, ondelete: str | None = None, use_alter: bool = False
+) -> ForeignKeyConstraint:
+    """复合外键 (owner, column) → target(owner, id)：被引用的行必须属于同一份合同（订单）。
+
+    column 为空时不检查（MATCH SIMPLE），对应"没有指向"。target 须有 UNIQUE (owner, id)。
+    """
+    return ForeignKeyConstraint(
+        [owner, column],
+        [f"{target}.{owner}", f"{target}.id"],
+        ondelete=ondelete,
+        use_alter=use_alter,
+    )
+
+
+def positive(column: str) -> CheckConstraint:
+    return CheckConstraint(f"{column} > 0", name=f"{column}_positive")
+
+
+def non_negative(column: str) -> CheckConstraint:
+    return CheckConstraint(f"{column} >= 0", name=f"{column}_non_negative")
+
+
+def percent_range(column: str = "percent") -> CheckConstraint:
+    return CheckConstraint(f"{column} > 0 AND {column} <= 100", name=f"{column}_range")
+
+
+def both_or_neither(a: str, b: str, name: str) -> CheckConstraint:
+    return CheckConstraint(f"({a} IS NULL) = ({b} IS NULL)", name=name)
+
+
+def change_before_after() -> tuple[CheckConstraint, CheckConstraint]:
+    """变更记录：新增时没有改前，删除时没有改后（规则 5.1）。"""
+    return (
+        CheckConstraint("change_type <> 'added' OR before IS NULL", name="added_without_before"),
+        CheckConstraint("change_type <> 'removed' OR after IS NULL", name="removed_without_after"),
+    )
 
 
 def not_blank(column: str) -> CheckConstraint:
@@ -79,9 +160,7 @@ class Customer(Base):
 
     id: Mapped[int] = _id()
     name: Mapped[str] = mapped_column(Text)
-    country: Mapped[str] = mapped_column(
-        CODE, ForeignKey("country.code", ondelete=RESTRICT), index=True
-    )
+    country: Mapped[str] = _code_fk("country.code")
     tax_id: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
 
@@ -94,4 +173,179 @@ class Product(Base):
     model: Mapped[str] = mapped_column(Text, unique=True)
     name: Mapped[str] = mapped_column(Text)
     product_type: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+# ---------- 合同层：合同的当前整合版本（规则 5.1） ----------
+
+
+class Contract(Base):
+    __tablename__ = "contract"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "contract_no"),
+        not_blank("contract_no"),
+        non_negative("total_amount"),
+        CheckConstraint("valid_until >= valid_from", name="valid_range"),
+        enum_check("incoterm", Incoterm),
+    )
+
+    id: Mapped[int] = _id()
+    project_id: Mapped[int] = _fk("project.id", RESTRICT)
+    customer_id: Mapped[int] = _fk("customer.id", RESTRICT, index=False)
+    contract_no: Mapped[str | None] = mapped_column(Text)
+    country: Mapped[str] = _code_fk("country.code")
+    currency: Mapped[str] = _code_fk("currency.code")
+    total_amount: Mapped[Decimal | None] = mapped_column(MONEY)
+    valid_from: Mapped[date | None] = mapped_column(Date)
+    valid_until: Mapped[date | None] = mapped_column(Date)
+    incoterm: Mapped[str | None] = mapped_column(Text)
+    delivery_place: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ContractVersion(Base):
+    __tablename__ = "contract_version"
+    __table_args__ = (
+        UniqueConstraint("contract_id", "version_no"),
+        UniqueConstraint("contract_id", "id"),
+        not_blank("doc_no"),
+    )
+
+    id: Mapped[int] = _id()
+    contract_id: Mapped[int] = _fk("contract.id", CASCADE, index=False)
+    version_no: Mapped[int] = mapped_column(Integer)
+    doc_no: Mapped[str | None] = mapped_column(Text)
+    doc_title: Mapped[str | None] = mapped_column(Text)
+    signed_date: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ContractChange(Base):
+    __tablename__ = "contract_change"
+    __table_args__ = (enum_check("change_type", ChangeType), *change_before_after())
+
+    id: Mapped[int] = _id()
+    contract_version_id: Mapped[int] = _fk("contract_version.id", CASCADE)
+    table_name: Mapped[str] = mapped_column(Text)
+    row_id: Mapped[int] = mapped_column(BigInteger)
+    change_type: Mapped[str] = mapped_column(Text)
+    before: Mapped[dict | None] = mapped_column(JSONB)
+    after: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ContractItem(Base):
+    __tablename__ = "contract_item"
+    __table_args__ = (
+        UniqueConstraint("contract_id", "line_no"),
+        UniqueConstraint("contract_id", "id"),
+        same_document_fk("contract_id", "version_id", "contract_version"),
+        positive("quantity"),
+        non_negative("unit_price"),
+        non_negative("amount"),
+    )
+
+    id: Mapped[int] = _id()
+    contract_id: Mapped[int] = _fk("contract.id", CASCADE, index=False)
+    product_id: Mapped[int] = _fk("product.id", RESTRICT)
+    version_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    line_no: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(Text)
+    quantity: Mapped[Decimal | None] = mapped_column(QUANTITY)
+    unit_price: Mapped[Decimal | None] = mapped_column(PRICE)
+    amount: Mapped[Decimal | None] = mapped_column(MONEY)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ContractDelivery(Base):
+    __tablename__ = "contract_delivery"
+    __table_args__ = (
+        UniqueConstraint("contract_id", "batch_no"),
+        UniqueConstraint("contract_id", "id"),
+        same_document_fk("contract_id", "version_id", "contract_version"),
+        # 与付款条款互相引用成环：两张表建好后再加这个外键。
+        same_document_fk(
+            "contract_id", "anchor_payment_term_id", "contract_payment_term", use_alter=True
+        ),
+        enum_check("due_anchor", AnchorEvent),
+        both_or_neither("due_anchor", "due_offset_days", "due_anchor_with_days"),
+        CheckConstraint(
+            "(due_anchor IS NOT DISTINCT FROM 'payment_received')"
+            " = (anchor_payment_term_id IS NOT NULL)",
+            name="payment_anchor_has_term",
+        ),
+    )
+
+    id: Mapped[int] = _id()
+    contract_id: Mapped[int] = _fk("contract.id", CASCADE, index=False)
+    version_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    batch_no: Mapped[int] = mapped_column(Integer)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    due_anchor: Mapped[str | None] = mapped_column(Text)
+    due_offset_days: Mapped[int | None] = mapped_column(Integer)
+    anchor_payment_term_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    delivery_place: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ContractDeliveryLine(Base):
+    """批次内各行数量。contract_id 是冗余列，供两个复合外键保证批次与明细属于同一份合同。"""
+
+    __tablename__ = "contract_delivery_line"
+    __table_args__ = (
+        same_document_fk(
+            "contract_id", "contract_delivery_id", "contract_delivery", ondelete=CASCADE
+        ),
+        same_document_fk("contract_id", "contract_item_id", "contract_item", ondelete=CASCADE),
+        positive("quantity"),
+    )
+
+    id: Mapped[int] = _id()
+    contract_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    contract_delivery_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    contract_item_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    quantity: Mapped[Decimal] = mapped_column(QUANTITY)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ContractPaymentTerm(Base):
+    __tablename__ = "contract_payment_term"
+    __table_args__ = (
+        UniqueConstraint("contract_id", "seq"),
+        UniqueConstraint("contract_id", "id"),
+        same_document_fk("contract_id", "version_id", "contract_version"),
+        same_document_fk("contract_id", "contract_delivery_id", "contract_delivery"),
+        enum_check("payment_type", PaymentType),
+        enum_check("applies_to", AppliesTo),
+        enum_check("amount_method", AmountMethod),
+        enum_check("anchor_event", AnchorEvent),
+        CheckConstraint(
+            "(applies_to = 'one_batch') = (contract_delivery_id IS NOT NULL)",
+            name="one_batch_has_delivery",
+        ),
+        CheckConstraint(
+            "amount_method <> 'percent' OR percent IS NOT NULL", name="percent_method_has_percent"
+        ),
+        CheckConstraint(
+            "amount_method <> 'fixed' OR amount IS NOT NULL", name="fixed_method_has_amount"
+        ),
+        percent_range(),
+        non_negative("amount"),
+        both_or_neither("anchor_event", "offset_days", "anchor_with_days"),
+    )
+
+    id: Mapped[int] = _id()
+    contract_id: Mapped[int] = _fk("contract.id", CASCADE, index=False)
+    version_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    payment_type: Mapped[str] = mapped_column(Text)
+    name: Mapped[str | None] = mapped_column(Text)
+    applies_to: Mapped[str] = mapped_column(Text)
+    contract_delivery_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    amount_method: Mapped[str] = mapped_column(Text)
+    percent: Mapped[Decimal | None] = mapped_column(PERCENT)
+    amount: Mapped[Decimal | None] = mapped_column(MONEY)
+    anchor_event: Mapped[str | None] = mapped_column(Text)
+    offset_days: Mapped[int | None] = mapped_column(Integer)
+    method: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()

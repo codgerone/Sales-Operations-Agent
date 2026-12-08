@@ -1,8 +1,10 @@
+import re
+
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import inspect, text
+from sqlalchemy import CheckConstraint, inspect, text
 
 from sales_ops.business import models  # noqa: F401  注册模型到 Base.metadata
 from sales_ops.db import Base, alembic_config, create_engine_from
@@ -60,3 +62,54 @@ def test_customer_country_migration_stops_on_existing_rows(empty_migrations_data
         assert "country" not in _tables(url)
     finally:
         engine.dispose()
+
+
+def _metadata_checks() -> dict[str, CheckConstraint]:
+    return {
+        ck.name: ck
+        for table in Base.metadata.tables.values()
+        for ck in table.constraints
+        if isinstance(ck, CheckConstraint)
+    }
+
+
+def _database_checks(conn) -> dict[str, str]:
+    """数据库中 public 模式下全部 CHECK 约束：约束名 → 定义文本（不含 NOT NULL）。"""
+    rows = conn.execute(
+        text(
+            "SELECT conname, pg_get_constraintdef(c.oid) FROM pg_constraint c"
+            " JOIN pg_namespace n ON n.oid = c.connamespace"
+            " WHERE c.contype = 'c' AND n.nspname = 'public'"
+        )
+    )
+    return dict(rows.all())
+
+
+def test_check_constraints_match_latest_migration(engine):
+    """compare_metadata 不比较 CHECK 约束：这里按约束名比对模型与数据库。"""
+    with engine.connect() as conn:
+        assert set(_database_checks(conn)) == set(_metadata_checks())
+
+
+def test_enum_checks_match_vocab(engine):
+    """数据库中每个枚举 CHECK 的取值清单与代码中的枚举一致：改了枚举就必须有迁移。"""
+    with engine.connect() as conn:
+        definitions = _database_checks(conn)
+    enum_checks = {n: ck for n, ck in _metadata_checks().items() if "enum" in ck.info}
+    assert enum_checks
+    for name, ck in enum_checks.items():
+        in_database = set(re.findall(r"'([^']*)'::text", definitions[name]))
+        assert in_database == {member.value for member in ck.info["enum"]}, name
+
+
+def test_foreign_key_columns_are_indexed(engine):
+    """每个外键列都是某个索引（含主键、唯一约束）的首列：按外键查询、删除父行时不必全表扫描。"""
+    inspector = inspect(engine)
+    missing = []
+    for table in inspector.get_table_names():
+        leading = {ix["column_names"][0] for ix in inspector.get_indexes(table)}
+        leading |= {uq["column_names"][0] for uq in inspector.get_unique_constraints(table)}
+        leading |= set(inspector.get_pk_constraint(table)["constrained_columns"][:1])
+        for fk in inspector.get_foreign_keys(table):
+            missing += [f"{table}.{col}" for col in fk["constrained_columns"] if col not in leading]
+    assert missing == []

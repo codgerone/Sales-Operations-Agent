@@ -32,3 +32,78 @@ def product(s: Session, **kw) -> m.Product:
     return _add(
         s, m.Product(**{"model": f"M-{n}", "name": "测试产品", "product_type": "goods", **kw})
     )
+
+
+# ---------- 合同层 ----------
+
+
+def contract(s: Session, **kw) -> m.Contract:
+    """一份合同及其第 1 版；版本挂在返回对象的 v1 属性上。"""
+    if "project_id" not in kw:
+        kw["project_id"] = project(s).id
+    if "customer_id" not in kw:
+        kw["customer_id"] = customer(s).id
+    c = _add(s, m.Contract(**{"country": "PER", "currency": "USD", **kw}))
+    c.v1 = contract_version(s, c, version_no=1)
+    return c
+
+
+def contract_version(s: Session, c: m.Contract, **kw) -> m.ContractVersion:
+    return _add(s, m.ContractVersion(**{"contract_id": c.id, "version_no": next(_seq), **kw}))
+
+
+def contract_change(s: Session, v: m.ContractVersion, **kw) -> m.ContractChange:
+    defaults = {
+        "contract_version_id": v.id,
+        "table_name": "contract_item",
+        "row_id": 1,
+        "change_type": "modified",
+        "before": {"quantity": "1"},
+        "after": {"quantity": "2"},
+    }
+    return _add(s, m.ContractChange(**{**defaults, **kw}))
+
+
+def contract_item(s: Session, c: m.Contract, **kw) -> m.ContractItem:
+    if "product_id" not in kw:
+        kw["product_id"] = product(s).id
+    defaults = {
+        "contract_id": c.id,
+        "version_id": c.v1.id,
+        "line_no": next(_seq),
+        "description": "测试明细",
+        "quantity": 10,
+        "unit_price": 5,
+        "amount": 50,
+    }
+    return _add(s, m.ContractItem(**{**defaults, **kw}))
+
+
+def contract_delivery(s: Session, c: m.Contract, **kw) -> m.ContractDelivery:
+    defaults = {"contract_id": c.id, "version_id": c.v1.id, "batch_no": next(_seq)}
+    return _add(s, m.ContractDelivery(**{**defaults, **kw}))
+
+
+def contract_delivery_line(
+    s: Session, c: m.Contract, d: m.ContractDelivery, i: m.ContractItem, **kw
+) -> m.ContractDeliveryLine:
+    defaults = {
+        "contract_id": c.id,
+        "contract_delivery_id": d.id,
+        "contract_item_id": i.id,
+        "quantity": 10,
+    }
+    return _add(s, m.ContractDeliveryLine(**{**defaults, **kw}))
+
+
+def contract_payment_term(s: Session, c: m.Contract, **kw) -> m.ContractPaymentTerm:
+    defaults = {
+        "contract_id": c.id,
+        "version_id": c.v1.id,
+        "seq": next(_seq),
+        "payment_type": "advance",
+        "applies_to": "each_order",
+        "amount_method": "percent",
+        "percent": 30,
+    }
+    return _add(s, m.ContractPaymentTerm(**{**defaults, **kw}))
