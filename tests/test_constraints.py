@@ -109,6 +109,97 @@ def _contract_term(**kw):
     return lambda s: b.contract_payment_term(s, b.contract(s), **kw)
 
 
+def _dup_order_no(s):
+    o = b.order(s, order_no="PO-1")
+    b.order(s, customer_id=o.customer_id, order_no="PO-1")
+
+
+def _dup_order_version_no(s):
+    b.order_version(s, b.order(s), version_no=1)
+
+
+def _dup_order_line_no(s):
+    o = b.order(s)
+    b.order_item(s, o, line_no=1)
+    b.order_item(s, o, line_no=1)
+
+
+def _dup_order_batch_no(s):
+    o = b.order(s)
+    b.order_delivery(s, o, batch_no=1)
+    b.order_delivery(s, o, batch_no=1)
+
+
+def _dup_order_seq(s):
+    o = b.order(s)
+    b.order_payment_node(s, o, seq=1)
+    b.order_payment_node(s, o, seq=1)
+
+
+def _order_delivery_line_crossing_orders(target: str):
+    """批次明细引用另一张订单的批次（target="delivery"）或明细（target="item"）。"""
+
+    def violate(s):
+        o, other = b.order(s), b.order(s)
+        d = b.order_delivery(s, other if target == "delivery" else o)
+        i = b.order_item(s, other if target == "item" else o)
+        b.order_delivery_line(s, o, d, i)
+
+    return violate
+
+
+def _order_item_with_other_orders_version(s):
+    o, other = b.order(s), b.order(s)
+    b.order_item(s, o, version_id=other.v1.id)
+
+
+def _order_node_with_other_orders_delivery(s):
+    o, other = b.order(s), b.order(s)
+    b.order_payment_node(s, o, order_delivery_id=b.order_delivery(s, other).id)
+
+
+def _order_delivery_anchored_on_other_orders_node(s):
+    o, other = b.order(s), b.order(s)
+    n = b.order_payment_node(s, other)
+    b.order_delivery(
+        s, o, due_anchor="payment_received", due_offset_days=30, anchor_payment_node_id=n.id
+    )
+
+
+def _order_delivery_node_without_payment_anchor(s):
+    o = b.order(s)
+    n = b.order_payment_node(s, o)
+    b.order_delivery(s, o, anchor_payment_node_id=n.id)
+
+
+def _contract_generated_order(**kw):
+    return lambda s: b.order(s, kind="contract", contract_id=b.contract(s).id, **kw)
+
+
+def _order_change(**kw):
+    return lambda s: b.order_change(s, b.order(s).v1, **kw)
+
+
+def _order_item(**kw):
+    return lambda s: b.order_item(s, b.order(s), **kw)
+
+
+def _order_delivery(**kw):
+    return lambda s: b.order_delivery(s, b.order(s), **kw)
+
+
+def _order_delivery_line(**kw):
+    def violate(s):
+        o = b.order(s)
+        b.order_delivery_line(s, o, b.order_delivery(s, o), b.order_item(s, o), **kw)
+
+    return violate
+
+
+def _order_node(**kw):
+    return lambda s: b.order_payment_node(s, b.order(s), **kw)
+
+
 def case(constraint: str, violate, note: str = ""):
     return pytest.param(constraint, violate, id=f"{constraint}-{note}" if note else constraint)
 
@@ -225,6 +316,95 @@ CASES = [
         _contract_term_with_other_contracts_delivery,
         "other-contracts-batch",
     ),
+    # ---------- 订单 ----------
+    case("uq_customer_order_customer_id_order_no", _dup_order_no),
+    case("ck_customer_order_order_no_not_blank", lambda s: b.order(s, order_no="")),
+    case("ck_customer_order_total_amount_non_negative", lambda s: b.order(s, total_amount=-1)),
+    case("ck_customer_order_kind_enum", lambda s: b.order(s, kind="framework")),
+    case("ck_customer_order_incoterm_enum", lambda s: b.order(s, incoterm="DAT")),
+    case(
+        "ck_customer_order_contract_kind_fields",
+        _contract_generated_order(order_no="PO-1"),
+        "contract-kind-with-order-no",
+    ),
+    case(
+        "ck_customer_order_contract_kind_fields",
+        lambda s: b.order(s, kind="contract"),
+        "contract-kind-without-contract",
+    ),
+    case("uq_order_version_order_id_version_no", _dup_order_version_no),
+    case(
+        "ck_order_version_doc_ref_not_blank",
+        lambda s: b.order_version(s, b.order(s), doc_ref=" "),
+    ),
+    case("ck_order_change_change_type_enum", _order_change(change_type="deleted")),
+    case(
+        "ck_order_change_added_without_before",
+        _order_change(change_type="added", before={"quantity": "1"}),
+    ),
+    case(
+        "ck_order_change_removed_without_after",
+        _order_change(change_type="removed", after={"quantity": "1"}),
+    ),
+    # ---------- 订单明细、批次、批次明细 ----------
+    case("uq_order_item_order_id_line_no", _dup_order_line_no),
+    case("ck_order_item_quantity_positive", _order_item(quantity=0)),
+    case("ck_order_item_unit_price_non_negative", _order_item(unit_price=-1)),
+    case("ck_order_item_amount_non_negative", _order_item(amount=-1)),
+    case("ck_order_item_source_enum", _order_item(source="email")),
+    case(
+        "fk_order_item_order_id_order_version",
+        _order_item_with_other_orders_version,
+        "other-orders-version",
+    ),
+    case("uq_order_delivery_order_id_batch_no", _dup_order_batch_no),
+    case("ck_order_delivery_due_anchor_enum", _order_delivery(due_anchor="invoiced")),
+    case("ck_order_delivery_source_enum", _order_delivery(source="email")),
+    case(
+        "ck_order_delivery_due_anchor_with_days",
+        _order_delivery(due_anchor="shipped"),
+        "anchor-without-days",
+    ),
+    case(
+        "ck_order_delivery_payment_anchor_has_node",
+        _order_delivery(due_anchor="payment_received", due_offset_days=30),
+        "payment-anchor-without-node",
+    ),
+    case(
+        "ck_order_delivery_payment_anchor_has_node",
+        _order_delivery_node_without_payment_anchor,
+        "node-without-payment-anchor",
+    ),
+    case(
+        "fk_order_delivery_order_id_order_payment_node",
+        _order_delivery_anchored_on_other_orders_node,
+        "other-orders-node",
+    ),
+    case(
+        "fk_order_delivery_line_order_id_order_delivery",
+        _order_delivery_line_crossing_orders("delivery"),
+        "other-orders-batch",
+    ),
+    case(
+        "fk_order_delivery_line_order_id_order_item",
+        _order_delivery_line_crossing_orders("item"),
+        "other-orders-item",
+    ),
+    case("ck_order_delivery_line_quantity_positive", _order_delivery_line(quantity=0)),
+    # ---------- 订单付款节点 ----------
+    case("uq_order_payment_node_order_id_seq", _dup_order_seq),
+    case("ck_order_payment_node_payment_type_enum", _order_node(payment_type="deposit")),
+    case("ck_order_payment_node_anchor_event_enum", _order_node(anchor_event="invoiced")),
+    case("ck_order_payment_node_source_enum", _order_node(source="email")),
+    case("ck_order_payment_node_percent_range", _order_node(percent=120)),
+    case("ck_order_payment_node_amount_non_negative", _order_node(amount=-1)),
+    case('null value in column "amount"', _order_node(amount=None), "amount-required"),
+    case("ck_order_payment_node_anchor_with_days", _order_node(offset_days=30)),
+    case(
+        "fk_order_payment_node_order_id_order_delivery",
+        _order_node_with_other_orders_delivery,
+        "other-orders-batch",
+    ),
 ]
 
 
@@ -245,3 +425,10 @@ def test_one_batch_term_with_its_batch_is_accepted(session):
     c = b.contract(session)
     d = b.contract_delivery(session, c)
     b.contract_payment_term(session, c, applies_to="one_batch", contract_delivery_id=d.id)
+
+
+def test_contract_generated_orders_have_no_order_number(session):
+    """由合同生成的订单都没有订单号，可以有多张（NULL 不受唯一约束限制）。"""
+    c = b.contract(session)
+    for _ in range(2):
+        b.order(session, customer_id=c.customer_id, kind="contract", contract_id=c.id)

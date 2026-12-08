@@ -37,8 +37,10 @@ from sales_ops.business.vocab import (
     Awaiting,
     ChangeType,
     Incoterm,
+    OrderKind,
     PaymentType,
     ProductType,
+    Source,
     enum_check,
 )
 from sales_ops.db import Base
@@ -62,10 +64,23 @@ def _created_at() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
-def _fk(target: str, ondelete: str, *, nullable: bool = False, index: bool = True) -> Any:
-    """单列外键。index=False 只用于已被某个唯一约束的首列覆盖的外键列（最左前缀可用于查找）。"""
+def _fk(
+    target: str,
+    ondelete: str,
+    *,
+    nullable: bool = False,
+    index: bool = True,
+    name: str | None = None,
+) -> Any:
+    """单列外键。index=False 只用于已被某个唯一约束的首列覆盖的外键列（最左前缀可用于查找）。
+
+    name 只在按命名约定生成的名字超过 PostgreSQL 的 63 个字符时给出（超长会被截断并加哈希）。
+    """
     return mapped_column(
-        BigInteger, ForeignKey(target, ondelete=ondelete), nullable=nullable, index=index
+        BigInteger,
+        ForeignKey(target, ondelete=ondelete, name=name),
+        nullable=nullable,
+        index=index,
     )
 
 
@@ -348,4 +363,185 @@ class ContractPaymentTerm(Base):
     anchor_event: Mapped[str | None] = mapped_column(Text)
     offset_days: Mapped[int | None] = mapped_column(Integer)
     method: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+# ---------- 订单层：执行标准（规则 3.1-3.3） ----------
+
+
+class CustomerOrder(Base):
+    __tablename__ = "customer_order"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "order_no"),
+        not_blank("order_no"),
+        non_negative("total_amount"),
+        enum_check("kind", OrderKind),
+        enum_check("incoterm", Incoterm),
+        # 由合同生成的订单：没有订单号，必须指向合同（规则 4.2）
+        CheckConstraint(
+            "kind <> 'contract' OR (order_no IS NULL AND contract_id IS NOT NULL)",
+            name="contract_kind_fields",
+        ),
+    )
+
+    id: Mapped[int] = _id()
+    project_id: Mapped[int] = _fk("project.id", RESTRICT)
+    customer_id: Mapped[int] = _fk("customer.id", RESTRICT, index=False)
+    contract_id: Mapped[int | None] = _fk("contract.id", RESTRICT, nullable=True)
+    kind: Mapped[str] = mapped_column(Text)
+    order_no: Mapped[str | None] = mapped_column(Text)
+    country: Mapped[str] = _code_fk("country.code")
+    currency: Mapped[str] = _code_fk("currency.code")
+    total_amount: Mapped[Decimal] = mapped_column(MONEY)
+    incoterm: Mapped[str | None] = mapped_column(Text)
+    delivery_place: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class OrderVersion(Base):
+    __tablename__ = "order_version"
+    __table_args__ = (
+        UniqueConstraint("order_id", "version_no"),
+        UniqueConstraint("order_id", "id"),
+        not_blank("doc_ref"),
+    )
+
+    id: Mapped[int] = _id()
+    order_id: Mapped[int] = _fk("customer_order.id", CASCADE, index=False)
+    version_no: Mapped[int] = mapped_column(Integer)
+    doc_ref: Mapped[str | None] = mapped_column(Text)
+    issued_date: Mapped[date | None] = mapped_column(Date)
+    contract_version_id: Mapped[int | None] = _fk("contract_version.id", RESTRICT, nullable=True)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class OrderChange(Base):
+    __tablename__ = "order_change"
+    __table_args__ = (enum_check("change_type", ChangeType), *change_before_after())
+
+    id: Mapped[int] = _id()
+    order_version_id: Mapped[int] = _fk("order_version.id", CASCADE)
+    table_name: Mapped[str] = mapped_column(Text)
+    row_id: Mapped[int] = mapped_column(BigInteger)
+    change_type: Mapped[str] = mapped_column(Text)
+    before: Mapped[dict | None] = mapped_column(JSONB)
+    after: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class OrderItem(Base):
+    __tablename__ = "order_item"
+    __table_args__ = (
+        UniqueConstraint("order_id", "line_no"),
+        UniqueConstraint("order_id", "id"),
+        same_document_fk("order_id", "version_id", "order_version"),
+        positive("quantity"),
+        non_negative("unit_price"),
+        non_negative("amount"),
+        enum_check("source", Source),
+    )
+
+    id: Mapped[int] = _id()
+    order_id: Mapped[int] = _fk("customer_order.id", CASCADE, index=False)
+    product_id: Mapped[int] = _fk("product.id", RESTRICT)
+    contract_item_id: Mapped[int | None] = _fk("contract_item.id", RESTRICT, nullable=True)
+    version_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    line_no: Mapped[int] = mapped_column(Integer)
+    description: Mapped[str] = mapped_column(Text)
+    quantity: Mapped[Decimal] = mapped_column(QUANTITY)
+    unit_price: Mapped[Decimal] = mapped_column(PRICE)
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    source: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class OrderDelivery(Base):
+    __tablename__ = "order_delivery"
+    __table_args__ = (
+        UniqueConstraint("order_id", "batch_no"),
+        UniqueConstraint("order_id", "id"),
+        same_document_fk("order_id", "version_id", "order_version"),
+        # 与付款节点互相引用成环：两张表建好后再加这个外键。
+        same_document_fk(
+            "order_id", "anchor_payment_node_id", "order_payment_node", use_alter=True
+        ),
+        enum_check("due_anchor", AnchorEvent),
+        both_or_neither("due_anchor", "due_offset_days", "due_anchor_with_days"),
+        CheckConstraint(
+            "(due_anchor IS NOT DISTINCT FROM 'payment_received')"
+            " = (anchor_payment_node_id IS NOT NULL)",
+            name="payment_anchor_has_node",
+        ),
+        enum_check("source", Source),
+    )
+
+    id: Mapped[int] = _id()
+    order_id: Mapped[int] = _fk("customer_order.id", CASCADE, index=False)
+    contract_delivery_id: Mapped[int | None] = _fk("contract_delivery.id", RESTRICT, nullable=True)
+    version_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    batch_no: Mapped[int] = mapped_column(Integer)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    due_anchor: Mapped[str | None] = mapped_column(Text)
+    due_offset_days: Mapped[int | None] = mapped_column(Integer)
+    anchor_payment_node_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    delivery_place: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class OrderDeliveryLine(Base):
+    """批次内各行数量。order_id 是冗余列，供两个复合外键保证批次与明细属于同一张订单。"""
+
+    __tablename__ = "order_delivery_line"
+    __table_args__ = (
+        same_document_fk("order_id", "order_delivery_id", "order_delivery", ondelete=CASCADE),
+        same_document_fk("order_id", "order_item_id", "order_item", ondelete=CASCADE),
+        positive("quantity"),
+    )
+
+    id: Mapped[int] = _id()
+    order_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    order_delivery_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    order_item_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    quantity: Mapped[Decimal] = mapped_column(QUANTITY)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class OrderPaymentNode(Base):
+    """具体到批次与金额的应收款项（规则 7.4）。"""
+
+    __tablename__ = "order_payment_node"
+    __table_args__ = (
+        UniqueConstraint("order_id", "seq"),
+        UniqueConstraint("order_id", "id"),
+        same_document_fk("order_id", "version_id", "order_version"),
+        same_document_fk("order_id", "order_delivery_id", "order_delivery"),
+        enum_check("payment_type", PaymentType),
+        enum_check("anchor_event", AnchorEvent),
+        enum_check("source", Source),
+        percent_range(),
+        non_negative("amount"),
+        both_or_neither("anchor_event", "offset_days", "anchor_with_days"),
+    )
+
+    id: Mapped[int] = _id()
+    order_id: Mapped[int] = _fk("customer_order.id", CASCADE, index=False)
+    contract_payment_term_id: Mapped[int | None] = _fk(
+        "contract_payment_term.id",
+        RESTRICT,
+        nullable=True,
+        name="fk_order_payment_node_contract_payment_term",
+    )
+    version_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    order_delivery_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    payment_type: Mapped[str] = mapped_column(Text)
+    name: Mapped[str | None] = mapped_column(Text)
+    percent: Mapped[Decimal | None] = mapped_column(PERCENT)
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    anchor_event: Mapped[str | None] = mapped_column(Text)
+    offset_days: Mapped[int | None] = mapped_column(Integer)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    method: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()

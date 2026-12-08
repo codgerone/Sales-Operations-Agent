@@ -113,3 +113,13 @@ def test_foreign_key_columns_are_indexed(engine):
         for fk in inspector.get_foreign_keys(table):
             missing += [f"{table}.{col}" for col in fk["constrained_columns"] if col not in leading]
     assert missing == []
+
+
+def test_constraint_and_index_names_fit_postgres_limit():
+    """PostgreSQL 标识符最长 63 字节；按命名约定生成的名字超长时会被截断并加哈希，须改为显式命名。"""
+    names = [
+        str(item.name)
+        for table in Base.metadata.tables.values()
+        for item in [*table.constraints, *table.indexes]
+    ]
+    assert [n for n in names if len(n.encode()) > 63] == []

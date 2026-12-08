@@ -107,3 +107,74 @@ def contract_payment_term(s: Session, c: m.Contract, **kw) -> m.ContractPaymentT
         "percent": 30,
     }
     return _add(s, m.ContractPaymentTerm(**{**defaults, **kw}))
+
+
+# ---------- 订单层 ----------
+
+
+def order(s: Session, **kw) -> m.CustomerOrder:
+    """一张客户订单及其第 1 版；版本挂在返回对象的 v1 属性上。"""
+    if "project_id" not in kw:
+        kw["project_id"] = project(s).id
+    if "customer_id" not in kw:
+        kw["customer_id"] = customer(s).id
+    defaults = {"kind": "customer", "country": "PER", "currency": "USD", "total_amount": 100}
+    o = _add(s, m.CustomerOrder(**{**defaults, **kw}))
+    o.v1 = order_version(s, o, version_no=1)
+    return o
+
+
+def order_version(s: Session, o: m.CustomerOrder, **kw) -> m.OrderVersion:
+    return _add(s, m.OrderVersion(**{"order_id": o.id, "version_no": next(_seq), **kw}))
+
+
+def order_change(s: Session, v: m.OrderVersion, **kw) -> m.OrderChange:
+    defaults = {
+        "order_version_id": v.id,
+        "table_name": "order_item",
+        "row_id": 1,
+        "change_type": "modified",
+        "before": {"quantity": "1"},
+        "after": {"quantity": "2"},
+    }
+    return _add(s, m.OrderChange(**{**defaults, **kw}))
+
+
+def order_item(s: Session, o: m.CustomerOrder, **kw) -> m.OrderItem:
+    if "product_id" not in kw:
+        kw["product_id"] = product(s).id
+    defaults = {
+        "order_id": o.id,
+        "version_id": o.v1.id,
+        "line_no": next(_seq),
+        "description": "测试明细",
+        "quantity": 10,
+        "unit_price": 5,
+        "amount": 50,
+        "source": "order",
+    }
+    return _add(s, m.OrderItem(**{**defaults, **kw}))
+
+
+def order_delivery(s: Session, o: m.CustomerOrder, **kw) -> m.OrderDelivery:
+    defaults = {"order_id": o.id, "version_id": o.v1.id, "batch_no": next(_seq), "source": "order"}
+    return _add(s, m.OrderDelivery(**{**defaults, **kw}))
+
+
+def order_delivery_line(
+    s: Session, o: m.CustomerOrder, d: m.OrderDelivery, i: m.OrderItem, **kw
+) -> m.OrderDeliveryLine:
+    defaults = {"order_id": o.id, "order_delivery_id": d.id, "order_item_id": i.id, "quantity": 10}
+    return _add(s, m.OrderDeliveryLine(**{**defaults, **kw}))
+
+
+def order_payment_node(s: Session, o: m.CustomerOrder, **kw) -> m.OrderPaymentNode:
+    defaults = {
+        "order_id": o.id,
+        "version_id": o.v1.id,
+        "seq": next(_seq),
+        "payment_type": "advance",
+        "amount": 30,
+        "source": "order",
+    }
+    return _add(s, m.OrderPaymentNode(**{**defaults, **kw}))

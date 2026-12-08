@@ -91,3 +91,86 @@ def test_batch_referenced_by_a_term_cannot_be_deleted_alone(session):
     with pytest.raises(IntegrityError) as exc:
         session.execute(delete(m.ContractDelivery).where(m.ContractDelivery.id == d.id))
     assert "fk_contract_payment_term_contract_id_contract_delivery" in str(exc.value)
+
+
+def _full_order(s) -> m.CustomerOrder:
+    """一张各子表都有行的订单，含批次与节点互相引用的环。"""
+    o = b.order(s)
+    o.change = b.order_change(s, b.order_version(s, o, version_no=2))
+    i = b.order_item(s, o)
+    d1, d2 = b.order_delivery(s, o), b.order_delivery(s, o)
+    b.order_delivery_line(s, o, d1, i)
+    b.order_delivery_line(s, o, d2, i)
+    advance = b.order_payment_node(s, o)
+    b.order_payment_node(s, o, order_delivery_id=d2.id)
+    d1.due_anchor = "payment_received"
+    d1.due_offset_days = 60
+    d1.anchor_payment_node_id = advance.id
+    s.flush()
+    return o
+
+
+ORDER_CHILDREN = [
+    m.OrderVersion,
+    m.OrderItem,
+    m.OrderDelivery,
+    m.OrderDeliveryLine,
+    m.OrderPaymentNode,
+]
+
+
+def test_deleting_order_deletes_its_rows(session):
+    o = _full_order(session)
+    kept = _full_order(session)
+
+    session.execute(delete(m.CustomerOrder).where(m.CustomerOrder.id == o.id))
+
+    for model in ORDER_CHILDREN:
+        assert _count(session, model, order_id=o.id) == 0, model.__tablename__
+        assert _count(session, model, order_id=kept.id) > 0, model.__tablename__
+    assert _count(session, m.OrderChange, id=o.change.id) == 0
+    assert _count(session, m.OrderChange, id=kept.change.id) == 1
+
+
+def _order_based_on_contract(s):
+    c = b.contract(s)
+    item, batch, term = (
+        b.contract_item(s, c),
+        b.contract_delivery(s, c),
+        b.contract_payment_term(s, c),
+    )
+    o = b.order(s, customer_id=c.customer_id, contract_id=c.id)
+    v2 = b.contract_version(s, c, version_no=2)  # 合同行都引入自 v1，v2 只被订单版本引用
+    b.order_version(s, o, contract_version_id=v2.id)
+    b.order_item(s, o, contract_item_id=item.id, source="contract")
+    b.order_delivery(s, o, contract_delivery_id=batch.id, source="contract")
+    b.order_payment_node(s, o, contract_payment_term_id=term.id, source="contract")
+    return {
+        m.Contract: c.id,
+        m.ContractVersion: v2.id,
+        m.ContractItem: item.id,
+        m.ContractDelivery: batch.id,
+        m.ContractPaymentTerm: term.id,
+    }
+
+
+@pytest.mark.parametrize(
+    ("model", "constraint"),
+    [
+        (m.Contract, "fk_customer_order_contract_id_contract"),
+        (m.ContractVersion, "fk_order_version_contract_version_id_contract_version"),
+        (m.ContractItem, "fk_order_item_contract_item_id_contract_item"),
+        (m.ContractDelivery, "fk_order_delivery_contract_delivery_id_contract_delivery"),
+        (
+            m.ContractPaymentTerm,
+            "fk_order_payment_node_contract_payment_term",
+        ),
+    ],
+)
+def test_contract_rows_an_order_is_based_on_cannot_be_deleted(session, model, constraint):
+    """跨层引用：订单依据的合同、合同版本、合同行、批次、条款不能删除。"""
+    ids = _order_based_on_contract(session)
+
+    with pytest.raises(IntegrityError) as exc:
+        session.execute(delete(model).where(model.id == ids[model]))
+    assert constraint in str(exc.value)
