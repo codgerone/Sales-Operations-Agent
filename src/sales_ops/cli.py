@@ -1,4 +1,4 @@
-"""命令行入口：`sales-ops check` 检查运行环境。
+"""命令行入口：`sales-ops check` 检查运行环境；`sales-ops seed-demo` 写入演示项目。
 
 退出码区分失败类型，供脚本判断；输出供人阅读。
 """
@@ -10,10 +10,11 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from pydantic import ValidationError
 from sqlalchemy import text
-from sqlalchemy.exc import ArgumentError, OperationalError
+from sqlalchemy.exc import ArgumentError, OperationalError, ProgrammingError
 
+from sales_ops.business.demo import DEMO_PROJECT_CODE, seed_demo
 from sales_ops.config import Settings, mask_url
-from sales_ops.db import alembic_config, create_engine_from
+from sales_ops.db import alembic_config, create_engine_from, make_session_factory
 
 EXIT_OK = 0
 EXIT_CONFIG = 1
@@ -69,13 +70,46 @@ def check() -> int:
     return EXIT_OK
 
 
+def seed_demo_command() -> int:
+    try:
+        settings = Settings()
+    except ValidationError as exc:
+        names = ", ".join(str(err["loc"][0]).upper() for err in exc.errors())
+        _line("配置", f"缺失或无效：{names}。{CONFIG_HINT}")
+        return EXIT_CONFIG
+
+    engine = create_engine_from(settings.database_url.get_secret_value())
+    try:
+        with make_session_factory(engine)() as s, s.begin():
+            written = seed_demo(s)
+    except OperationalError as exc:
+        _line("数据库连接", f"失败：{str(exc.orig).strip()}")
+        return EXIT_DB_UNREACHABLE
+    except ProgrammingError as exc:
+        _line("数据库结构", f"不可用（{str(exc.orig).strip()}）。执行 uv run alembic upgrade head")
+        return EXIT_MIGRATION
+    finally:
+        engine.dispose()
+
+    if written is None:
+        _line("演示项目", f"{DEMO_PROJECT_CODE} 已存在，跳过")
+        return EXIT_OK
+    _line("演示项目", f"{DEMO_PROJECT_CODE} 已写入，共 {written.total()} 行")
+    for table, n in written.items():
+        print(f"  {table}: {n}")
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sales-ops", description="Sales Operations Agent")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="检查配置、数据库连接与迁移版本")
+    commands.add_parser("seed-demo", help=f"写入演示项目 {DEMO_PROJECT_CODE}（已存在时跳过）")
     args = parser.parse_args(argv)
 
     if args.command == "check":
         return check()
+    if args.command == "seed-demo":
+        return seed_demo_command()
     parser.error(f"未知命令：{args.command}")
     return EXIT_CONFIG
