@@ -3,6 +3,7 @@
 用法：python scripts/er_viewer.py docs/business-model.mmd docs/business-model.html
 页面从 CDN 加载 Mermaid 与 ELK 布局，查看时需要联网。
 """
+
 import json
 import pathlib
 import sys
