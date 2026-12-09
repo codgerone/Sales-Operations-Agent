@@ -1,6 +1,6 @@
 """每条数据库约束一个用例：在合法数据上只改一处，断言错误中出现那条约束的名字。
 
-约束清单见提案 docs/changes/v1.2.md 第 1 步"数据库约束"。
+约束清单见提案 docs/archive/changes/v1.2.md 第 1 步"数据库约束"。
 """
 
 from datetime import date

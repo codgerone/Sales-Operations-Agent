@@ -1,6 +1,6 @@
 """事实表（第 2 步）的约束：每条一个用例，在合法数据上只改一处，断言错误中出现那条约束的名字。
 
-约束清单见提案 docs/changes/v1.2.md 第 2 步"数据库约束"。
+约束清单见提案 docs/archive/changes/v1.2.md 第 2 步"数据库约束"。
 """
 
 from datetime import date

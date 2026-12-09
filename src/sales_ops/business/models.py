@@ -1,6 +1,6 @@
 """业务数据的数据库模型：docs/business-model.mmd 中实体的物理实现。
 
-约定（提案 docs/changes/v1.2.md "通用约定"）：
+约定（docs/design.md 第 5 节）：
 - 表名、字段名 = ER 图实体名、属性名的小写形式；ER 图之外只多出 `created_at` 与复合外键用的冗余列。
 - 可空 = 文件没写或尚未发生，不填默认值。
 - 删除规则：归属的子表 CASCADE；主数据、跨层引用 RESTRICT；同一份合同（订单）内部的引用
