@@ -6,7 +6,14 @@ from sales_ops.business.demo import DEMO_PROJECT_CODE, seed_demo
 from sales_ops.config import Settings
 
 # 第 2 步的事实表在种子数据补上之前不写入。
-FACT_TABLES_NOT_SEEDED_YET = {"production_order", "production_line", "production_allocation"}
+FACT_TABLES_NOT_SEEDED_YET = {
+    "production_order",
+    "production_line",
+    "production_allocation",
+    "shipment",
+    "shipment_batch",
+    "delivery_event",
+}
 
 
 def _scalars(s, sql: str, **params):

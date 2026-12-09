@@ -36,6 +36,7 @@ from sales_ops.business.vocab import (
     AppliesTo,
     Awaiting,
     ChangeType,
+    DeliveryEventType,
     Incoterm,
     OrderKind,
     PaymentType,
@@ -602,4 +603,63 @@ class ProductionAllocation(Base):
         "order_delivery_line.id", RESTRICT, name="fk_production_allocation_order_delivery_line"
     )
     quantity: Mapped[Decimal] = mapped_column(QUANTITY)
+    created_at: Mapped[datetime] = _created_at()
+
+
+# ---------- 事实：出运与交付（规则 8.2、8.5-8.10） ----------
+
+
+class Shipment(Base):
+    """一次出运：销售运营的要求，物流回填的预计与实际；合并的各批共用运输节点（规则 8.10）。"""
+
+    __tablename__ = "shipment"
+    __table_args__ = (
+        not_blank("shipment_no"),
+        CheckConstraint("arrived_on >= shipped_on", name="arrived_after_shipped"),
+    )
+
+    id: Mapped[int] = _id()
+    project_id: Mapped[int] = _fk("project.id", RESTRICT)
+    shipment_no: Mapped[str] = mapped_column(Text, unique=True)
+    requested_on: Mapped[date | None] = mapped_column(Date)
+    etd: Mapped[date | None] = mapped_column(Date)
+    eta: Mapped[date | None] = mapped_column(Date)
+    bl_no: Mapped[str | None] = mapped_column(Text)
+    shipped_on: Mapped[date | None] = mapped_column(Date)
+    arrived_on: Mapped[date | None] = mapped_column(Date)
+    customs_cleared_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ShipmentBatch(Base):
+    """出运中的一批；一批只在一次出运中（唯一）。D 组术语下各批分别记送达。"""
+
+    __tablename__ = "shipment_batch"
+
+    id: Mapped[int] = _id()
+    shipment_id: Mapped[int] = _fk("shipment.id", CASCADE)
+    order_delivery_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("order_delivery.id", ondelete=RESTRICT), unique=True
+    )
+    required_delivery_date: Mapped[date | None] = mapped_column(Date)
+    est_delivered_on: Mapped[date | None] = mapped_column(Date)
+    delivered_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class DeliveryEvent(Base):
+    """按批次记录的安装完成、上线投运、验收；每批每种最多一次。"""
+
+    __tablename__ = "delivery_event"
+    __table_args__ = (
+        UniqueConstraint("order_delivery_id", "event_type"),
+        enum_check("event_type", DeliveryEventType),
+    )
+
+    id: Mapped[int] = _id()
+    order_delivery_id: Mapped[int] = _fk("order_delivery.id", RESTRICT, index=False)
+    event_type: Mapped[str] = mapped_column(Text)
+    occurred_on: Mapped[date] = mapped_column(Date)
+    ref_no: Mapped[str | None] = mapped_column(Text)
+    note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()

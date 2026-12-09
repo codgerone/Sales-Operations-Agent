@@ -209,3 +209,25 @@ def production_allocation(
 ) -> m.ProductionAllocation:
     defaults = {"production_line_id": line.id, "order_delivery_line_id": odl.id, "quantity": 10}
     return _add(s, m.ProductionAllocation(**{**defaults, **kw}))
+
+
+# ---------- 事实：出运与交付 ----------
+
+
+def shipment(s: Session, **kw) -> m.Shipment:
+    if "project_id" not in kw:
+        kw["project_id"] = project(s).id
+    return _add(s, m.Shipment(**{"shipment_no": f"SHP-{next(_seq)}", **kw}))
+
+
+def shipment_batch(s: Session, sh: m.Shipment, d: m.OrderDelivery, **kw) -> m.ShipmentBatch:
+    return _add(s, m.ShipmentBatch(**{"shipment_id": sh.id, "order_delivery_id": d.id, **kw}))
+
+
+def delivery_event(s: Session, d: m.OrderDelivery, **kw) -> m.DeliveryEvent:
+    defaults = {
+        "order_delivery_id": d.id,
+        "event_type": "accepted",
+        "occurred_on": date(2026, 6, 1),
+    }
+    return _add(s, m.DeliveryEvent(**{**defaults, **kw}))

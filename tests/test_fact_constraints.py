@@ -45,6 +45,33 @@ def _dup_production_allocation(s):
     b.production_allocation(s, line, odl, quantity=6)
 
 
+# ---------- 出运与交付 ----------
+
+
+def _batch(s):
+    o = b.order(s)
+    return b.order_delivery(s, o)
+
+
+def _dup_shipment_no(s):
+    b.shipment(s, shipment_no="SHP-DUP")
+    b.shipment(s, shipment_no="SHP-DUP")
+
+
+def _batch_in_second_shipment(s):
+    """同一批进入第二次出运（规则 8.2）。"""
+    d = _batch(s)
+    b.shipment_batch(s, b.shipment(s), d)
+    b.shipment_batch(s, b.shipment(s), d)
+
+
+def _second_acceptance(s):
+    """同一批第二次验收（规则 8.6）。"""
+    d = _batch(s)
+    b.delivery_event(s, d, event_type="accepted", occurred_on=date(2026, 6, 1))
+    b.delivery_event(s, d, event_type="accepted", occurred_on=date(2026, 7, 1))
+
+
 CASES = [
     # ---------- 生产 ----------
     case("uq_production_order_production_no", _dup_production_no),
@@ -56,6 +83,19 @@ CASES = [
     case("ck_production_line_quantity_positive", _production_line(quantity=0)),
     case("ck_production_allocation_quantity_positive", _production_allocation(quantity=-1)),
     case("uq_production_allocation_line_pair", _dup_production_allocation),
+    # ---------- 出运与交付 ----------
+    case("uq_shipment_shipment_no", _dup_shipment_no),
+    case("ck_shipment_shipment_no_not_blank", lambda s: b.shipment(s, shipment_no="")),
+    case(
+        "ck_shipment_arrived_after_shipped",
+        lambda s: b.shipment(s, shipped_on=date(2026, 5, 10), arrived_on=date(2026, 5, 1)),
+    ),
+    case("uq_shipment_batch_order_delivery_id", _batch_in_second_shipment),
+    case("uq_delivery_event_order_delivery_id_event_type", _second_acceptance),
+    case(
+        "ck_delivery_event_event_type_enum",
+        lambda s: b.delivery_event(s, _batch(s), event_type="shipped"),
+    ),
 ]
 
 
@@ -71,3 +111,14 @@ def test_one_production_line_allocated_to_several_batch_lines(session):
     line = b.production_line(session, b.production_order(session), quantity=10)
     b.production_allocation(session, line, b.batch_line(session), quantity=4)
     b.production_allocation(session, line, b.batch_line(session), quantity=6)
+
+
+def test_one_shipment_combines_several_batches(session):
+    """一次出运可以合并多批（规则 8.2）；同一批可以有安装、上线、验收各一次（规则 8.5）。"""
+    o = b.order(session)
+    d1, d2 = b.order_delivery(session, o), b.order_delivery(session, o)
+    sh = b.shipment(session)
+    b.shipment_batch(session, sh, d1)
+    b.shipment_batch(session, sh, d2)
+    for event_type in ("installed", "commissioned", "accepted"):
+        b.delivery_event(session, d1, event_type=event_type)

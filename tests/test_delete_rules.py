@@ -217,3 +217,46 @@ def test_master_data_used_in_production_cannot_be_deleted(session, model, constr
     with pytest.raises(IntegrityError) as exc:
         session.execute(delete(model).where(model.id == row_id))
     assert constraint in str(exc.value)
+
+
+# ---------- 事实：出运与交付 ----------
+
+
+def test_deleting_shipment_deletes_its_batches_only(session):
+    o = b.order(session)
+    d = b.order_delivery(session, o)
+    sh = b.shipment(session)
+    b.shipment_batch(session, sh, d)
+
+    session.execute(delete(m.Shipment).where(m.Shipment.id == sh.id))
+
+    assert _count(session, m.ShipmentBatch, shipment_id=sh.id) == 0
+    assert _count(session, m.OrderDelivery, id=d.id) == 1
+
+
+@pytest.mark.parametrize(
+    ("fact", "constraint"),
+    [
+        ("shipment_batch", "fk_shipment_batch_order_delivery_id_order_delivery"),
+        ("delivery_event", "fk_delivery_event_order_delivery_id_order_delivery"),
+    ],
+)
+def test_order_with_shipment_or_event_cannot_be_deleted(session, fact, constraint):
+    o = b.order(session)
+    d = b.order_delivery(session, o)
+    if fact == "shipment_batch":
+        b.shipment_batch(session, b.shipment(session), d)
+    else:
+        b.delivery_event(session, d)
+
+    with pytest.raises(IntegrityError) as exc:
+        session.execute(delete(m.CustomerOrder).where(m.CustomerOrder.id == o.id))
+    assert constraint in str(exc.value)
+
+
+def test_project_with_shipment_cannot_be_deleted(session):
+    sh = b.shipment(session)
+
+    with pytest.raises(IntegrityError) as exc:
+        session.execute(delete(m.Project).where(m.Project.id == sh.project_id))
+    assert "fk_shipment_project_id_project" in str(exc.value)

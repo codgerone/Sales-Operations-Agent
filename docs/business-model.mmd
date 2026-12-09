@@ -310,7 +310,7 @@ erDiagram
     SHIPMENT_BATCH {
         bigint id PK
         bigint shipment_id FK
-        bigint order_delivery_id FK "一批只在一次出运中（唯一）"
+        bigint order_delivery_id FK, UK "一批只在一次出运中"
         date required_delivery_date "要求：销售运营要求在交付点完成交付的日期"
         date est_delivered_on "物流预计：送达指定地点日（仅 D 组术语）"
         date delivered_on "实际：送达指定地点日（仅 D 组术语）"

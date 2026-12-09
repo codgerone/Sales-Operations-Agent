@@ -19,9 +19,6 @@ ER_FILE = PROJECT_ROOT / "docs" / "business-model.mmd"
 
 # V1.2 第 2 步（事实）中还没建的表。
 NOT_YET_BUILT = {
-    "shipment",
-    "shipment_batch",
-    "delivery_event",
     "payment_request",
     "payment_receipt",
     "receipt_allocation",
