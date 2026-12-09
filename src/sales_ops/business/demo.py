@@ -1,9 +1,12 @@
-"""演示用的种子数据：一个虚构项目的约定部分（合同层与订单层），供验收与演示。
+"""演示用的种子数据：一个虚构项目从签约、改合同、下单到生产、出运、交付、收款的全过程，供验收与演示。
 
 项目 DEMO-01 有两个客户：
 - 客户 A：合同第 1 版（2 个明细、2 批，3 期付款条款），补充合同（第 2 版）增加数量并新增 1 个明细；
   依据该合同下达的客户订单，明细、批次、节点的来源三种取值都出现，按批的条款展开为每批一个节点。
 - 客户 B：只有合同、客户不另下订单，按合同生成的订单（kind = contract），贸易术语为 FOB。
+- 事实：一张生产订单把两个客户的同一产品聚合成一行；客户 A 的两批合并在一次出运中（DAP），
+  两批的送达日不同，第 1 批晚于交期；客户 B 单独出运（FOB）；客户 A 第 2 批安装、验收；
+  一个节点分两笔到账、一笔到账分给两个节点、余款节点请款两次仍未收（逾期）。
 
 公司、编号、金额均为虚构。合同层存整合版本：先写原合同，再按补充合同更新并记录改前、改后（规则 5.1）。
 起算事件发生后的到期日（due_date）在第 5 阶段由程序计算，这里直接写入。
@@ -70,7 +73,7 @@ def _products(w: _Writer) -> dict[str, int]:
     return ids
 
 
-def _customer_a(w: _Writer, project: m.Project, product: dict[str, int]) -> None:
+def _customer_a(w: _Writer, project: m.Project, product: dict[str, int]) -> m.CustomerOrder:
     a = w.add(m.Customer(name="Andina Distribución Eléctrica S.A.C.", country="PER"))
 
     # ---------- 合同第 1 版（原合同） ----------
@@ -346,16 +349,27 @@ def _customer_a(w: _Writer, project: m.Project, product: dict[str, int]) -> None
         return w.add(m.OrderPaymentNode(**fields))
 
     # 预付款 30%；到货款 60% 按批展开为两个节点；余款按订单总额减去前几期算出 → contract_and_order
+    # 到期日按起算事件的发生日写入（见 _facts）：送达 + 30 天、验收 + 30 天
     o_advance = node(1, terms[1], "28800", due_date=date(2026, 3, 16))
-    node(2, terms[2], "22800", order_delivery_id=o_batch1.id)
-    node(3, terms[2], "34800", order_delivery_id=o_batch2.id)
-    node(4, terms[3], "9600", order_delivery_id=o_batch2.id, source="contract_and_order")
+    node(2, terms[2], "22800", order_delivery_id=o_batch1.id, due_date=date(2026, 7, 2))
+    node(3, terms[2], "34800", order_delivery_id=o_batch2.id, due_date=date(2026, 7, 10))
+    node(
+        4,
+        terms[3],
+        "9600",
+        order_delivery_id=o_batch2.id,
+        due_date=date(2026, 9, 9),
+        source="contract_and_order",
+    )
+    # 第 1 批交期：预付款收齐日（第二笔到账 2026-03-18）+ 60 天
     o_batch1.due_anchor, o_batch1.due_offset_days = "payment_received", 60
     o_batch1.anchor_payment_node_id = o_advance.id
+    o_batch1.due_date = date(2026, 5, 17)
     w.s.flush()
+    return o
 
 
-def _customer_b(w: _Writer, project: m.Project, product: dict[str, int]) -> None:
+def _customer_b(w: _Writer, project: m.Project, product: dict[str, int]) -> m.CustomerOrder:
     b = w.add(m.Customer(name="Austral Minería SpA", country="CHL"))
     signed = date(2026, 2, 5)
 
@@ -524,6 +538,158 @@ def _customer_b(w: _Writer, project: m.Project, product: dict[str, int]) -> None
                 source="contract",
             )
         )
+    return o
+
+
+def _facts(w: _Writer, project: m.Project, a: m.CustomerOrder, b: m.CustomerOrder) -> None:
+    """生产、出运、交付事件、请款与到账。"""
+
+    def batches(o: m.CustomerOrder) -> dict[int, m.OrderDelivery]:
+        rows = w.s.scalars(select(m.OrderDelivery).filter_by(order_id=o.id))
+        return {d.batch_no: d for d in rows}
+
+    def nodes(o: m.CustomerOrder) -> dict[int, m.OrderPaymentNode]:
+        return {n.seq: n for n in w.s.scalars(select(m.OrderPaymentNode).filter_by(order_id=o.id))}
+
+    a_batch, b_batch = batches(a), batches(b)
+    a_node, b_node = nodes(a), nodes(b)
+
+    # ---------- 生产：两个客户的电表、集中器各聚合成一行，再分配到各批次明细 ----------
+    po = w.add(
+        m.ProductionOrder(
+            project_id=project.id,
+            production_no="PRD-2026-0001",
+            issued_on=date(2026, 3, 20),  # 两个客户的预付款都已收齐（规则 7.1）
+            required_by=date(2026, 4, 20),
+            completed_on=date(2026, 4, 18),
+        )
+    )
+    batch_lines = w.s.execute(
+        select(m.OrderDeliveryLine, m.OrderItem.product_id)
+        .join(m.OrderItem, m.OrderItem.id == m.OrderDeliveryLine.order_item_id)
+        .where(m.OrderDeliveryLine.order_id.in_([a.id, b.id]))
+        .order_by(m.OrderDeliveryLine.id)
+    ).all()
+    goods = w.s.execute(
+        select(m.Product.id).where(m.Product.product_type == "goods").order_by(m.Product.model)
+    )
+    for (product_id,) in goods:
+        lines = [odl for odl, pid in batch_lines if pid == product_id]
+        if not lines:
+            continue
+        pl = w.add(
+            m.ProductionLine(
+                production_order_id=po.id,
+                product_id=product_id,
+                quantity=sum(odl.quantity for odl in lines),
+            )
+        )
+        for odl in lines:
+            w.add(
+                m.ProductionAllocation(
+                    production_line_id=pl.id, order_delivery_line_id=odl.id, quantity=odl.quantity
+                )
+            )
+
+    # ---------- 出运：客户 A 的两批合并出运（DAP，各批分别送达）；客户 B 单独出运（FOB） ----------
+    shipment_a = w.add(
+        m.Shipment(
+            project_id=project.id,
+            shipment_no="SHP-2026-0001",
+            requested_on=date(2026, 4, 10),
+            etd=date(2026, 4, 24),
+            eta=date(2026, 5, 26),
+            bl_no="BL-DEMO-0001",
+            shipped_on=date(2026, 4, 25),
+            arrived_on=date(2026, 5, 28),
+        )
+    )
+    for batch_no, est, delivered in [
+        (1, date(2026, 6, 1), date(2026, 6, 2)),  # 交期 2026-05-17，晚交
+        (2, date(2026, 6, 8), date(2026, 6, 10)),  # 交期 2026-06-30，按时
+    ]:
+        d = a_batch[batch_no]
+        w.add(
+            m.ShipmentBatch(
+                shipment_id=shipment_a.id,
+                order_delivery_id=d.id,
+                required_delivery_date=d.due_date,
+                est_delivered_on=est,
+                delivered_on=delivered,
+            )
+        )
+    shipment_b = w.add(
+        m.Shipment(
+            project_id=project.id,
+            shipment_no="SHP-2026-0002",
+            requested_on=date(2026, 4, 15),
+            etd=date(2026, 4, 27),
+            bl_no="BL-DEMO-0002",
+            shipped_on=date(2026, 4, 28),  # 提单装船日；FOB 由买方订舱，没有到港信息
+        )
+    )
+    w.add(
+        m.ShipmentBatch(
+            shipment_id=shipment_b.id,
+            order_delivery_id=b_batch[1].id,
+            required_delivery_date=b_batch[1].due_date,
+        )
+    )
+
+    # ---------- 交付事件：客户 A 两批安装，第 2 批验收 ----------
+    for batch_no, event_type, on, ref_no, note in [
+        (1, "installed", date(2026, 6, 20), None, None),
+        (2, "installed", date(2026, 7, 5), None, None),
+        (2, "accepted", date(2026, 8, 10), "ACC-DEMO-0001", "验收通过，遗留 3 台电表待更换"),
+    ]:
+        w.add(
+            m.DeliveryEvent(
+                order_delivery_id=a_batch[batch_no].id,
+                event_type=event_type,
+                occurred_on=on,
+                ref_no=ref_no,
+                note=note,
+            )
+        )
+
+    # ---------- 请款：余款节点请款两次 ----------
+    for n, on, invoice_no in [
+        (a_node[1], date(2026, 3, 2), "INV-DEMO-001"),
+        (a_node[2], date(2026, 6, 12), "INV-DEMO-002"),
+        (a_node[3], date(2026, 6, 12), "INV-DEMO-003"),
+        (a_node[4], date(2026, 8, 12), "INV-DEMO-004"),
+        (a_node[4], date(2026, 9, 15), "INV-DEMO-004"),  # 到期未付，再次请款
+        (b_node[1], date(2026, 2, 6), "INV-DEMO-005"),
+        (b_node[2], date(2026, 4, 20), "INV-DEMO-006"),
+    ]:
+        w.add(m.PaymentRequest(order_payment_node_id=n.id, requested_on=on, invoice_no=invoice_no))
+
+    # ---------- 到账与分配 ----------
+    def receipt(o: m.CustomerOrder, on: date, ref: str, *allocations: tuple[int, str]) -> None:
+        node = a_node if o is a else b_node
+        total = sum(Decimal(amount) for _, amount in allocations)
+        r = w.add(
+            m.PaymentReceipt(
+                customer_id=o.customer_id,
+                received_on=on,
+                currency=o.currency,
+                amount=total,
+                bank_ref=ref,
+            )
+        )
+        for seq, amount in allocations:
+            w.add(
+                m.ReceiptAllocation(
+                    receipt_id=r.id, order_payment_node_id=node[seq].id, amount=Decimal(amount)
+                )
+            )
+
+    receipt(a, date(2026, 3, 12), "BANK-DEMO-001", (1, "20000"))  # 预付款分两笔到账
+    receipt(a, date(2026, 3, 18), "BANK-DEMO-002", (1, "8800"))
+    receipt(a, date(2026, 6, 25), "BANK-DEMO-003", (2, "22800"), (3, "34800"))  # 一笔分给两个节点
+    receipt(b, date(2026, 2, 14), "BANK-DEMO-004", (1, "6000"))
+    receipt(b, date(2026, 4, 24), "BANK-DEMO-005", (2, "14000"))  # 发货前款到账后出运（规则 7.1）
+    # 客户 A 的余款节点（9600，到期 2026-09-09）没有到账：逾期未收
 
 
 def seed_demo(s: Session) -> Counter[str] | None:
@@ -536,6 +702,7 @@ def seed_demo(s: Session) -> Counter[str] | None:
     w = _Writer(s)
     project = w.add(m.Project(code=DEMO_PROJECT_CODE, name="示例项目：安第斯配电计量改造"))
     product = _products(w)
-    _customer_a(w, project, product)
-    _customer_b(w, project, product)
+    a = _customer_a(w, project, product)
+    b = _customer_b(w, project, product)
+    _facts(w, project, a, b)
     return w.counts

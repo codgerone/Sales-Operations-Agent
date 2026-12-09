@@ -1,22 +1,11 @@
+from datetime import date
+
 from sqlalchemy import func, select, text
 
 from sales_ops import cli
 from sales_ops.business import models as m
 from sales_ops.business.demo import DEMO_PROJECT_CODE, seed_demo
 from sales_ops.config import Settings
-
-# 第 2 步的事实表在种子数据补上之前不写入。
-FACT_TABLES_NOT_SEEDED_YET = {
-    "production_order",
-    "production_line",
-    "production_allocation",
-    "shipment",
-    "shipment_batch",
-    "delivery_event",
-    "payment_request",
-    "payment_receipt",
-    "receipt_allocation",
-}
 
 
 def _scalars(s, sql: str, **params):
@@ -29,8 +18,8 @@ def test_seed_writes_demo_project(session):
     assert written is not None
     project_id = session.scalar(select(m.Project.id).where(m.Project.code == DEMO_PROJECT_CODE))
     assert project_id is not None
-    # 第 1 步的 19 张表里，除代码表与 order_change（演示订单没有改单）外都有演示数据
-    not_seeded = {"country", "currency", "order_change"} | FACT_TABLES_NOT_SEEDED_YET
+    # 除代码表与 order_change（演示订单没有改单）外，每张表都有演示数据
+    not_seeded = {"country", "currency", "order_change"}
     assert set(written) == set(m.Base.metadata.tables) - not_seeded
     contracts = session.scalars(select(m.Contract).filter_by(project_id=project_id)).all()
     orders = session.scalars(select(m.CustomerOrder).filter_by(project_id=project_id)).all()
@@ -98,6 +87,118 @@ def test_seed_amounts_and_quantities_add_up(session):
             session,
             "SELECT o.id FROM customer_order o JOIN order_payment_node n ON n.order_id = o.id"
             " GROUP BY o.id, o.total_amount HAVING sum(n.amount) <> o.total_amount",
+        )
+        == []
+    )
+
+
+# 验收步骤 5 的两个查询（提案"附：第 2 步验收 SQL"），状态由事实算出、不存储。
+NODE_STATUS_SQL = """
+SELECT coalesce(o.order_no, '(合同订单)') AS order_no, n.seq, n.amount AS receivable,
+       coalesce(sum(a.amount), 0) AS received,
+       n.amount - coalesce(sum(a.amount), 0) AS outstanding,
+       n.due_date,
+       n.amount > coalesce(sum(a.amount), 0) AND n.due_date < :as_of AS overdue
+FROM order_payment_node n
+JOIN customer_order o ON o.id = n.order_id
+JOIN project p ON p.id = o.project_id
+LEFT JOIN receipt_allocation a ON a.order_payment_node_id = n.id
+WHERE p.code = 'DEMO-01'
+GROUP BY o.id, n.id
+ORDER BY o.id, n.seq
+"""
+
+ON_TIME_SQL = """
+SELECT coalesce(o.order_no, '(合同订单)') AS order_no, d.batch_no, o.incoterm, d.due_date,
+       CASE WHEN o.incoterm IN ('DAP', 'DPU', 'DDP') THEN sb.delivered_on
+            ELSE s.shipped_on END AS delivered_at_point,
+       CASE WHEN o.incoterm IN ('DAP', 'DPU', 'DDP') THEN sb.delivered_on
+            ELSE s.shipped_on END <= d.due_date AS on_time
+FROM order_delivery d
+JOIN customer_order o ON o.id = d.order_id
+JOIN project p ON p.id = o.project_id
+LEFT JOIN shipment_batch sb ON sb.order_delivery_id = d.id
+LEFT JOIN shipment s ON s.id = sb.shipment_id
+WHERE p.code = 'DEMO-01'
+ORDER BY o.id, d.batch_no
+"""
+
+
+def test_seed_payment_status(session):
+    """节点状态：预付款分两笔收齐；两个到货款由一笔到账收齐；余款请款两次仍未收、逾期。"""
+    seed_demo(session)
+    rows = session.execute(text(NODE_STATUS_SQL), {"as_of": date(2026, 10, 1)}).all()
+    status = [(r.order_no, r.seq, r.outstanding, r.overdue) for r in rows]
+    assert status == [
+        ("PO-AND-0001", 1, 0, False),
+        ("PO-AND-0001", 2, 0, False),
+        ("PO-AND-0001", 3, 0, False),
+        ("PO-AND-0001", 4, 9600, True),
+        ("(合同订单)", 1, 0, False),
+        ("(合同订单)", 2, 0, False),  # 发货前款没有到期日，已收齐
+    ]
+    pairs = _scalars(
+        session,
+        "SELECT count(*) FROM receipt_allocation GROUP BY receipt_id HAVING count(*) > 1",
+    )
+    assert pairs == [2]  # 一笔到账分给两个节点
+    requested_twice = _scalars(
+        session,
+        "SELECT count(*) FROM payment_request GROUP BY order_payment_node_id HAVING count(*) > 1",
+    )
+    assert requested_twice == [2]
+
+
+def test_seed_on_time_delivery_by_incoterm(session):
+    """DAP 看各批送达日（同一次出运、送达日不同），FOB 看装船日。"""
+    seed_demo(session)
+    rows = session.execute(text(ON_TIME_SQL)).all()
+    assert [(r.order_no, r.batch_no, r.incoterm, r.on_time) for r in rows] == [
+        ("PO-AND-0001", 1, "DAP", False),
+        ("PO-AND-0001", 2, "DAP", True),
+        ("(合同订单)", 1, "FOB", True),
+    ]
+    shipments = _scalars(
+        session,
+        "SELECT count(DISTINCT sb.delivered_on) FROM shipment_batch sb"
+        " GROUP BY sb.shipment_id HAVING count(*) > 1",
+    )
+    assert shipments == [2]  # 合并出运的两批各自送达
+
+
+def test_seed_facts_add_up(session):
+    """生产分配之和 = 生产明细数量、产品一致；一行生产明细聚合两个客户；到账分配之和 = 到账金额。"""
+    seed_demo(session)
+    assert (
+        _scalars(
+            session,
+            "SELECT l.id FROM production_line l JOIN production_allocation a"
+            " ON a.production_line_id = l.id GROUP BY l.id HAVING sum(a.quantity) <> l.quantity",
+        )
+        == []
+    )
+    assert (
+        _scalars(
+            session,
+            "SELECT a.id FROM production_allocation a"
+            " JOIN production_line l ON l.id = a.production_line_id"
+            " JOIN order_delivery_line dl ON dl.id = a.order_delivery_line_id"
+            " JOIN order_item i ON i.id = dl.order_item_id WHERE i.product_id <> l.product_id",
+        )
+        == []
+    )
+    customers_per_line = _scalars(
+        session,
+        "SELECT count(DISTINCT o.customer_id) FROM production_allocation a"
+        " JOIN order_delivery_line dl ON dl.id = a.order_delivery_line_id"
+        " JOIN customer_order o ON o.id = dl.order_id GROUP BY a.production_line_id",
+    )
+    assert customers_per_line and set(customers_per_line) == {2}
+    assert (
+        _scalars(
+            session,
+            "SELECT r.id FROM payment_receipt r JOIN receipt_allocation a ON a.receipt_id = r.id"
+            " GROUP BY r.id HAVING sum(a.amount) <> r.amount",
         )
         == []
     )
