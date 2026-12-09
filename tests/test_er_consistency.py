@@ -1,6 +1,6 @@
 """ER 图（docs/business-model.mmd）与数据库模型一致。
 
-- ER 图中的每个实体是一张表（第 2 步的事实表建好之前，列在 NOT_YET_BUILT 中）；模型中没有 ER 图之外的表。
+- ER 图中的每个实体是一张表；模型中没有 ER 图之外的表。
 - 每个属性是一列，类型一致；PK、FK、UK 标记与模型的主键、外键、唯一约束一致。
 - 模型多出的列只能是 IMPLEMENTATION_COLUMNS 中逐个列明的列。
 """
@@ -16,13 +16,6 @@ from sales_ops.config import PROJECT_ROOT
 from sales_ops.db import Base
 
 ER_FILE = PROJECT_ROOT / "docs" / "business-model.mmd"
-
-# V1.2 第 2 步（事实）中还没建的表。
-NOT_YET_BUILT = {
-    "payment_request",
-    "payment_receipt",
-    "receipt_allocation",
-}
 
 # ER 图不画、只为实现服务的列（提案"通用约定"）：每张表的 created_at，加上复合外键用的冗余列。
 IMPLEMENTATION_COLUMNS = {
@@ -63,7 +56,7 @@ def parse_er(text: str) -> dict[str, dict[str, tuple[str, set[str]]]]:
 
 ER = parse_er(ER_FILE.read_text(encoding="utf-8"))
 TABLES = Base.metadata.tables
-BUILT = sorted(set(ER) - NOT_YET_BUILT)
+ENTITIES = sorted(ER)
 
 
 def test_er_file_is_parsed():
@@ -73,11 +66,10 @@ def test_er_file_is_parsed():
 
 
 def test_tables_match_entities():
-    assert set(TABLES) == set(ER) - NOT_YET_BUILT
-    assert NOT_YET_BUILT <= set(ER)
+    assert set(TABLES) == set(ER)
 
 
-@pytest.mark.parametrize("table", BUILT)
+@pytest.mark.parametrize("table", ENTITIES)
 def test_columns_match_attributes(table):
     columns = set(TABLES[table].columns.keys())
     attributes = set(ER[table])
@@ -86,7 +78,7 @@ def test_columns_match_attributes(table):
     assert columns - attributes == extra, "模型多出的列须逐个列明"
 
 
-@pytest.mark.parametrize("table", BUILT)
+@pytest.mark.parametrize("table", ENTITIES)
 def test_types_and_keys_match(table):
     t = TABLES[table]
     foreign_key_columns = {c.name for fk in t.foreign_key_constraints for c in fk.columns}

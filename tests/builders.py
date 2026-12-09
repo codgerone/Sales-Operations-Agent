@@ -231,3 +231,25 @@ def delivery_event(s: Session, d: m.OrderDelivery, **kw) -> m.DeliveryEvent:
         "occurred_on": date(2026, 6, 1),
     }
     return _add(s, m.DeliveryEvent(**{**defaults, **kw}))
+
+
+# ---------- 事实：收款 ----------
+
+
+def payment_request(s: Session, node: m.OrderPaymentNode, **kw) -> m.PaymentRequest:
+    defaults = {"order_payment_node_id": node.id, "requested_on": date(2026, 3, 1)}
+    return _add(s, m.PaymentRequest(**{**defaults, **kw}))
+
+
+def payment_receipt(s: Session, **kw) -> m.PaymentReceipt:
+    if "customer_id" not in kw:
+        kw["customer_id"] = customer(s).id
+    defaults = {"received_on": date(2026, 3, 10), "currency": "USD", "amount": 30}
+    return _add(s, m.PaymentReceipt(**{**defaults, **kw}))
+
+
+def receipt_allocation(
+    s: Session, r: m.PaymentReceipt, node: m.OrderPaymentNode, **kw
+) -> m.ReceiptAllocation:
+    defaults = {"receipt_id": r.id, "order_payment_node_id": node.id, "amount": 30}
+    return _add(s, m.ReceiptAllocation(**{**defaults, **kw}))

@@ -72,6 +72,23 @@ def _second_acceptance(s):
     b.delivery_event(s, d, event_type="accepted", occurred_on=date(2026, 7, 1))
 
 
+# ---------- 收款 ----------
+
+
+def _node(s):
+    return b.order_payment_node(s, b.order(s))
+
+
+def _receipt_allocation(**kw):
+    return lambda s: b.receipt_allocation(s, b.payment_receipt(s), _node(s), **kw)
+
+
+def _dup_receipt_allocation(s):
+    r, node = b.payment_receipt(s, amount=30), _node(s)
+    b.receipt_allocation(s, r, node, amount=10)
+    b.receipt_allocation(s, r, node, amount=20)
+
+
 CASES = [
     # ---------- 生产 ----------
     case("uq_production_order_production_no", _dup_production_no),
@@ -96,6 +113,11 @@ CASES = [
         "ck_delivery_event_event_type_enum",
         lambda s: b.delivery_event(s, _batch(s), event_type="shipped"),
     ),
+    # ---------- 收款 ----------
+    case("ck_payment_receipt_amount_positive", lambda s: b.payment_receipt(s, amount=0)),
+    case("fk_payment_receipt_currency_currency", lambda s: b.payment_receipt(s, currency="XXY")),
+    case("ck_receipt_allocation_amount_positive", _receipt_allocation(amount=-5)),
+    case("uq_receipt_allocation_receipt_id_order_payment_node_id", _dup_receipt_allocation),
 ]
 
 
@@ -122,3 +144,16 @@ def test_one_shipment_combines_several_batches(session):
     b.shipment_batch(session, sh, d2)
     for event_type in ("installed", "commissioned", "accepted"):
         b.delivery_event(session, d1, event_type=event_type)
+
+
+def test_receipts_and_nodes_are_many_to_many(session):
+    """一个节点请款多次；一笔到账分给多个节点；一个节点分多笔到账（规则 7.8）。"""
+    o = b.order(session)
+    n1, n2 = b.order_payment_node(session, o), b.order_payment_node(session, o)
+    b.payment_request(session, n1, requested_on=date(2026, 3, 1))
+    b.payment_request(session, n1, requested_on=date(2026, 3, 20))
+    r1 = b.payment_receipt(session, customer_id=o.customer_id, amount=40)
+    r2 = b.payment_receipt(session, customer_id=o.customer_id, amount=20)
+    b.receipt_allocation(session, r1, n1, amount=10)
+    b.receipt_allocation(session, r1, n2, amount=30)
+    b.receipt_allocation(session, r2, n1, amount=20)

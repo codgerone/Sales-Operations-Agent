@@ -13,6 +13,9 @@ FACT_TABLES_NOT_SEEDED_YET = {
     "shipment",
     "shipment_batch",
     "delivery_event",
+    "payment_request",
+    "payment_receipt",
+    "receipt_allocation",
 }
 
 

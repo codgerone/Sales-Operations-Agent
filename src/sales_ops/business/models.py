@@ -663,3 +663,49 @@ class DeliveryEvent(Base):
     ref_no: Mapped[str | None] = mapped_column(Text)
     note: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
+
+
+# ---------- 事实：收款（规则 7.8、7.9） ----------
+
+
+class PaymentRequest(Base):
+    """请款：一个节点可以请款多次。请款不作为起算事件（规则 7.11）。"""
+
+    __tablename__ = "payment_request"
+
+    id: Mapped[int] = _id()
+    order_payment_node_id: Mapped[int] = _fk("order_payment_node.id", RESTRICT)
+    requested_on: Mapped[date] = mapped_column(Date)
+    invoice_no: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class PaymentReceipt(Base):
+    """到账：一笔只来自一个客户，到多少记多少。"""
+
+    __tablename__ = "payment_receipt"
+    __table_args__ = (positive("amount"),)
+
+    id: Mapped[int] = _id()
+    customer_id: Mapped[int] = _fk("customer.id", RESTRICT)
+    received_on: Mapped[date] = mapped_column(Date)
+    currency: Mapped[str] = _code_fk("currency.code")
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    bank_ref: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ReceiptAllocation(Base):
+    """到账分给付款节点；节点累计分到的金额达到应收金额即为收齐。同一对只分配一次。"""
+
+    __tablename__ = "receipt_allocation"
+    __table_args__ = (
+        UniqueConstraint("receipt_id", "order_payment_node_id"),
+        positive("amount"),
+    )
+
+    id: Mapped[int] = _id()
+    receipt_id: Mapped[int] = _fk("payment_receipt.id", CASCADE, index=False)
+    order_payment_node_id: Mapped[int] = _fk("order_payment_node.id", RESTRICT)
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    created_at: Mapped[datetime] = _created_at()

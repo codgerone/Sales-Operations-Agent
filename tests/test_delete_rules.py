@@ -260,3 +260,48 @@ def test_project_with_shipment_cannot_be_deleted(session):
     with pytest.raises(IntegrityError) as exc:
         session.execute(delete(m.Project).where(m.Project.id == sh.project_id))
     assert "fk_shipment_project_id_project" in str(exc.value)
+
+
+# ---------- 事实：收款 ----------
+
+
+def test_deleting_receipt_deletes_its_allocations_only(session):
+    node = b.order_payment_node(session, b.order(session))
+    r = b.payment_receipt(session)
+    b.receipt_allocation(session, r, node)
+
+    session.execute(delete(m.PaymentReceipt).where(m.PaymentReceipt.id == r.id))
+
+    assert _count(session, m.ReceiptAllocation, receipt_id=r.id) == 0
+    assert _count(session, m.OrderPaymentNode, id=node.id) == 1
+
+
+@pytest.mark.parametrize(
+    ("fact", "constraint"),
+    [
+        ("payment_request", "fk_payment_request_order_payment_node_id_order_payment_node"),
+        (
+            "receipt_allocation",
+            "fk_receipt_allocation_order_payment_node_id_order_payment_node",
+        ),
+    ],
+)
+def test_order_with_request_or_receipt_cannot_be_deleted(session, fact, constraint):
+    o = b.order(session)
+    node = b.order_payment_node(session, o)
+    if fact == "payment_request":
+        b.payment_request(session, node)
+    else:
+        b.receipt_allocation(session, b.payment_receipt(session), node)
+
+    with pytest.raises(IntegrityError) as exc:
+        session.execute(delete(m.CustomerOrder).where(m.CustomerOrder.id == o.id))
+    assert constraint in str(exc.value)
+
+
+def test_customer_with_receipts_cannot_be_deleted(session):
+    r = b.payment_receipt(session)
+
+    with pytest.raises(IntegrityError) as exc:
+        session.execute(delete(m.Customer).where(m.Customer.id == r.customer_id))
+    assert "fk_payment_receipt_customer_id_customer" in str(exc.value)
