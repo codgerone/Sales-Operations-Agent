@@ -1,6 +1,6 @@
 [project]
 name = "sales-operations-agent"
-version = "1.1.0"
+version = "1.2.0"
 description = "面向海外销售运营的项目管理 Agent"
 requires-python = ">=3.11"
 dependencies = [
