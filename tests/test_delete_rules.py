@@ -174,3 +174,46 @@ def test_contract_rows_an_order_is_based_on_cannot_be_deleted(session, model, co
     with pytest.raises(IntegrityError) as exc:
         session.execute(delete(model).where(model.id == ids[model]))
     assert constraint in str(exc.value)
+
+
+# ---------- 事实：生产 ----------
+
+
+def test_deleting_production_order_deletes_its_lines_and_allocations(session):
+    po = b.production_order(session)
+    line = b.production_line(session, po)
+    odl = b.batch_line(session)
+    b.production_allocation(session, line, odl)
+
+    session.execute(delete(m.ProductionOrder).where(m.ProductionOrder.id == po.id))
+
+    assert _count(session, m.ProductionLine, production_order_id=po.id) == 0
+    assert _count(session, m.ProductionAllocation, production_line_id=line.id) == 0
+    assert _count(session, m.OrderDeliveryLine, id=odl.id) == 1  # 订单不受影响
+
+
+def test_order_with_production_allocated_cannot_be_deleted(session):
+    """开始生产后不能删订单（规则 4.5）：分配引用了它的批次明细。"""
+    odl = b.batch_line(session)
+    b.production_allocation(session, b.production_line(session, b.production_order(session)), odl)
+
+    with pytest.raises(IntegrityError) as exc:
+        session.execute(delete(m.CustomerOrder).where(m.CustomerOrder.id == odl.order_id))
+    assert "fk_production_allocation_order_delivery_line" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    ("model", "constraint"),
+    [
+        (m.Project, "fk_production_order_project_id_project"),
+        (m.Product, "fk_production_line_product_id_product"),
+    ],
+)
+def test_master_data_used_in_production_cannot_be_deleted(session, model, constraint):
+    po = b.production_order(session)
+    line = b.production_line(session, po)
+    row_id = {m.Project: po.project_id, m.Product: line.product_id}[model]
+
+    with pytest.raises(IntegrityError) as exc:
+        session.execute(delete(model).where(model.id == row_id))
+    assert constraint in str(exc.value)

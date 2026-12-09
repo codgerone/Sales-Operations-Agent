@@ -273,7 +273,7 @@ erDiagram
     PRODUCTION_ORDER {
         bigint id PK
         bigint project_id FK
-        text production_no "下给生产部门的生产订单号"
+        text production_no UK "下给生产部门的生产订单号"
         date issued_on "下达日期"
         date required_by "要求完成日期"
         date completed_on "实际完成（含出厂检验）日期"

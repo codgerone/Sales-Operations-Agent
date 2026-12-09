@@ -5,6 +5,9 @@ from sales_ops.business import models as m
 from sales_ops.business.demo import DEMO_PROJECT_CODE, seed_demo
 from sales_ops.config import Settings
 
+# 第 2 步的事实表在种子数据补上之前不写入。
+FACT_TABLES_NOT_SEEDED_YET = {"production_order", "production_line", "production_allocation"}
+
 
 def _scalars(s, sql: str, **params):
     return s.execute(text(sql), params).scalars().all()
@@ -17,7 +20,7 @@ def test_seed_writes_demo_project(session):
     project_id = session.scalar(select(m.Project.id).where(m.Project.code == DEMO_PROJECT_CODE))
     assert project_id is not None
     # 第 1 步的 19 张表里，除代码表与 order_change（演示订单没有改单）外都有演示数据
-    not_seeded = {"country", "currency", "order_change"}
+    not_seeded = {"country", "currency", "order_change"} | FACT_TABLES_NOT_SEEDED_YET
     assert set(written) == set(m.Base.metadata.tables) - not_seeded
     contracts = session.scalars(select(m.Contract).filter_by(project_id=project_id)).all()
     orders = session.scalars(select(m.CustomerOrder).filter_by(project_id=project_id)).all()

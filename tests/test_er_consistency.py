@@ -17,11 +17,8 @@ from sales_ops.db import Base
 
 ER_FILE = PROJECT_ROOT / "docs" / "business-model.mmd"
 
-# V1.2 第 2 步（事实）才建的表。
+# V1.2 第 2 步（事实）中还没建的表。
 NOT_YET_BUILT = {
-    "production_order",
-    "production_line",
-    "production_allocation",
     "shipment",
     "shipment_batch",
     "delivery_event",

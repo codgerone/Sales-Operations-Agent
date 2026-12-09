@@ -545,3 +545,61 @@ class OrderPaymentNode(Base):
     method: Mapped[str | None] = mapped_column(Text)
     source: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
+
+
+# ---------- 事实：生产（规则 8.4） ----------
+# 事实表指向订单层与主数据的外键 RESTRICT：已有事实的订单行不能删除（规则 4.5）。
+
+
+class ProductionOrder(Base):
+    """我方下给生产部门的生产订单；项目内统一排产，不跨项目（规则 2.4）。"""
+
+    __tablename__ = "production_order"
+    __table_args__ = (
+        not_blank("production_no"),
+        CheckConstraint("completed_on >= issued_on", name="completed_after_issued"),
+    )
+
+    id: Mapped[int] = _id()
+    project_id: Mapped[int] = _fk("project.id", RESTRICT)
+    production_no: Mapped[str] = mapped_column(Text, unique=True)
+    issued_on: Mapped[date] = mapped_column(Date)
+    required_by: Mapped[date | None] = mapped_column(Date)
+    completed_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ProductionLine(Base):
+    """按产品聚合项目内各订单的需求；有特殊要求的单独成行。"""
+
+    __tablename__ = "production_line"
+    __table_args__ = (positive("quantity"),)
+
+    id: Mapped[int] = _id()
+    production_order_id: Mapped[int] = _fk("production_order.id", CASCADE)
+    product_id: Mapped[int] = _fk("product.id", RESTRICT)
+    spec_note: Mapped[str | None] = mapped_column(Text)
+    quantity: Mapped[Decimal] = mapped_column(QUANTITY)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class ProductionAllocation(Base):
+    """生产明细分配到订单的批次明细；同一对只分配一次。"""
+
+    __tablename__ = "production_allocation"
+    __table_args__ = (
+        UniqueConstraint(
+            "production_line_id",
+            "order_delivery_line_id",
+            name="uq_production_allocation_line_pair",
+        ),
+        positive("quantity"),
+    )
+
+    id: Mapped[int] = _id()
+    production_line_id: Mapped[int] = _fk("production_line.id", CASCADE, index=False)
+    order_delivery_line_id: Mapped[int] = _fk(
+        "order_delivery_line.id", RESTRICT, name="fk_production_allocation_order_delivery_line"
+    )
+    quantity: Mapped[Decimal] = mapped_column(QUANTITY)
+    created_at: Mapped[datetime] = _created_at()

@@ -3,6 +3,7 @@
 约束测试在合法数据的基础上只改一处，断言被哪条约束拒绝。
 """
 
+from datetime import date
 from itertools import count
 
 from sqlalchemy.orm import Session
@@ -178,3 +179,33 @@ def order_payment_node(s: Session, o: m.CustomerOrder, **kw) -> m.OrderPaymentNo
         "source": "order",
     }
     return _add(s, m.OrderPaymentNode(**{**defaults, **kw}))
+
+
+# ---------- 事实：生产 ----------
+
+
+def batch_line(s: Session, **kw) -> m.OrderDeliveryLine:
+    """一张新订单上的一行批次明细（订单、明细、批次一并建好），供事实表引用。"""
+    o = order(s, **kw)
+    return order_delivery_line(s, o, order_delivery(s, o), order_item(s, o))
+
+
+def production_order(s: Session, **kw) -> m.ProductionOrder:
+    if "project_id" not in kw:
+        kw["project_id"] = project(s).id
+    n = next(_seq)
+    defaults = {"production_no": f"PRD-{n}", "issued_on": date(2026, 3, 1)}
+    return _add(s, m.ProductionOrder(**{**defaults, **kw}))
+
+
+def production_line(s: Session, po: m.ProductionOrder, **kw) -> m.ProductionLine:
+    if "product_id" not in kw:
+        kw["product_id"] = product(s).id
+    return _add(s, m.ProductionLine(**{"production_order_id": po.id, "quantity": 10, **kw}))
+
+
+def production_allocation(
+    s: Session, line: m.ProductionLine, odl: m.OrderDeliveryLine, **kw
+) -> m.ProductionAllocation:
+    defaults = {"production_line_id": line.id, "order_delivery_line_id": odl.id, "quantity": 10}
+    return _add(s, m.ProductionAllocation(**{**defaults, **kw}))
