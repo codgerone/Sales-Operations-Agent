@@ -9,11 +9,25 @@
 - 输出模型不含 `created_at` 与复合外键的冗余列。
 """
 
-from typing import Annotated, Generic, TypeVar
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Any, Generic, TypeVar
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from sales_ops.ledger.vocab import Awaiting, ProductType
+from sales_ops.ledger.vocab import (
+    AmountMethod,
+    AnchorEvent,
+    AppliesTo,
+    Awaiting,
+    ChangeType,
+    DeliveryEventType,
+    Incoterm,
+    OrderKind,
+    PaymentType,
+    ProductType,
+    Source,
+)
 
 # ISO 三位字母代码（国家 ISO 3166-1，币种 ISO 4217）
 Code3 = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
@@ -112,3 +126,261 @@ class ProductOut(OutModel):
     model: str
     name: str
     product_type: ProductType
+
+
+# ---------- 读模型：合同详情、订单详情、项目全貌 ----------
+# 子记录嵌套在所属的对象下，不重复；嵌套行不再列出指向父行的外键。
+
+
+class CustomerRef(OutModel):
+    id: int
+    name: str
+
+
+class ChangeOut(OutModel):
+    """变更记录：一份文件改了哪张表的哪一行，改前、改后（规则 5.1）。"""
+
+    id: int
+    table_name: str
+    row_id: int
+    change_type: ChangeType
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+
+
+class ContractVersionOut(OutModel):
+    id: int
+    version_no: int
+    doc_no: str | None
+    doc_title: str | None
+    signed_date: date | None
+    changes: list[ChangeOut]
+
+
+class ContractItemOut(OutModel):
+    id: int
+    product_id: int
+    version_id: int
+    line_no: int
+    description: str
+    quantity: Decimal | None
+    unit_price: Decimal | None
+    amount: Decimal | None
+
+
+class ContractDeliveryLineOut(OutModel):
+    id: int
+    contract_item_id: int
+    quantity: Decimal
+
+
+class ContractDeliveryOut(OutModel):
+    id: int
+    version_id: int
+    batch_no: int
+    due_date: date | None
+    due_anchor: AnchorEvent | None
+    due_offset_days: int | None
+    anchor_payment_term_id: int | None
+    delivery_place: str | None
+    lines: list[ContractDeliveryLineOut]
+
+
+class ContractPaymentTermOut(OutModel):
+    id: int
+    version_id: int
+    seq: int
+    payment_type: PaymentType
+    name: str | None
+    applies_to: AppliesTo
+    contract_delivery_id: int | None
+    amount_method: AmountMethod
+    percent: Decimal | None
+    amount: Decimal | None
+    anchor_event: AnchorEvent | None
+    offset_days: int | None
+    method: str | None
+
+
+class ContractDetail(OutModel):
+    id: int
+    project_id: int
+    customer: CustomerRef
+    contract_no: str | None
+    country: str
+    currency: str
+    total_amount: Decimal | None
+    valid_from: date | None
+    valid_until: date | None
+    incoterm: Incoterm | None
+    delivery_place: str | None
+    items: list[ContractItemOut]
+    deliveries: list[ContractDeliveryOut]
+    payment_terms: list[ContractPaymentTermOut]
+    versions: list[ContractVersionOut]
+
+
+class OrderVersionOut(OutModel):
+    id: int
+    version_no: int
+    doc_ref: str | None
+    issued_date: date | None
+    contract_version_id: int | None
+    changes: list[ChangeOut]
+
+
+class OrderItemOut(OutModel):
+    id: int
+    product_id: int
+    contract_item_id: int | None
+    version_id: int
+    line_no: int
+    description: str
+    quantity: Decimal
+    unit_price: Decimal
+    amount: Decimal
+    source: Source
+
+
+class OrderDeliveryLineOut(OutModel):
+    id: int
+    order_item_id: int
+    quantity: Decimal
+
+
+class ShipmentRef(OutModel):
+    id: int
+    shipment_no: str
+
+
+class BatchDeliveryEventOut(OutModel):
+    id: int
+    event_type: DeliveryEventType
+    occurred_on: date
+    ref_no: str | None
+    note: str | None
+
+
+class OrderDeliveryOut(OutModel):
+    id: int
+    contract_delivery_id: int | None
+    version_id: int
+    batch_no: int
+    due_date: date | None
+    due_anchor: AnchorEvent | None
+    due_offset_days: int | None
+    anchor_payment_node_id: int | None
+    delivery_place: str | None
+    source: Source
+    lines: list[OrderDeliveryLineOut]
+    shipment: ShipmentRef | None  # 这一批所在的出运；还没出运时为空
+    delivery_events: list[BatchDeliveryEventOut]
+
+
+class NodePaymentRequestOut(OutModel):
+    id: int
+    requested_on: date
+    invoice_no: str | None
+
+
+class NodeAllocationOut(OutModel):
+    """一笔到账分给这个节点的金额。"""
+
+    receipt_id: int
+    received_on: date
+    amount: Decimal
+
+
+class OrderPaymentNodeOut(OutModel):
+    id: int
+    contract_payment_term_id: int | None
+    version_id: int
+    order_delivery_id: int | None
+    seq: int
+    payment_type: PaymentType
+    name: str | None
+    percent: Decimal | None
+    amount: Decimal
+    anchor_event: AnchorEvent | None
+    offset_days: int | None
+    due_date: date | None
+    method: str | None
+    source: Source
+    payment_requests: list[NodePaymentRequestOut]
+    allocations: list[NodeAllocationOut]
+    receivable: Decimal  # 应收 = amount
+    received: Decimal  # 已收 = 各到账分给这个节点的金额之和
+    outstanding: Decimal  # 未收 = 应收 - 已收
+
+
+class OrderDetail(OutModel):
+    id: int
+    project_id: int
+    customer: CustomerRef
+    contract_id: int | None
+    kind: OrderKind
+    order_no: str | None
+    country: str
+    currency: str
+    total_amount: Decimal
+    incoterm: Incoterm | None
+    delivery_place: str | None
+    items: list[OrderItemOut]
+    deliveries: list[OrderDeliveryOut]
+    payment_nodes: list[OrderPaymentNodeOut]
+    versions: list[OrderVersionOut]
+
+
+class ProductionAllocationOut(OutModel):
+    id: int
+    order_delivery_line_id: int
+    quantity: Decimal
+
+
+class ProductionLineOut(OutModel):
+    id: int
+    product_id: int
+    spec_note: str | None
+    quantity: Decimal
+    allocations: list[ProductionAllocationOut]
+
+
+class ProductionOrderDetail(OutModel):
+    id: int
+    project_id: int
+    production_no: str
+    issued_on: date
+    required_by: date | None
+    completed_on: date | None
+    lines: list[ProductionLineOut]
+
+
+class ShipmentBatchOut(OutModel):
+    id: int
+    order_delivery_id: int
+    required_delivery_date: date | None
+    est_delivered_on: date | None
+    delivered_on: date | None
+
+
+class ShipmentDetail(OutModel):
+    id: int
+    project_id: int
+    shipment_no: str
+    requested_on: date | None
+    etd: date | None
+    eta: date | None
+    bl_no: str | None
+    shipped_on: date | None
+    arrived_on: date | None
+    customs_cleared_on: date | None
+    batches: list[ShipmentBatchOut]
+
+
+class ProjectDetail(ProjectOut):
+    """项目全貌：合同、订单与事实。不含状态判断（逾期、按时交付属于第 5 阶段）。"""
+
+    contracts: list[ContractDetail]
+    orders: list[OrderDetail]
+    production_orders: list[ProductionOrderDetail]
+    shipments: list[ShipmentDetail]

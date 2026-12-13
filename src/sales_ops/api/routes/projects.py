@@ -1,4 +1,4 @@
-"""项目：列表、新建、修改、删除。"""
+"""项目：列表、全貌、新建、修改、删除。"""
 
 from typing import Annotated
 
@@ -6,7 +6,13 @@ from fastapi import APIRouter, Query
 
 from sales_ops.api.deps import PageDep, SessionDep
 from sales_ops.ledger import queries, services
-from sales_ops.ledger.schemas import Page, ProjectCreate, ProjectOut, ProjectUpdate
+from sales_ops.ledger.schemas import (
+    Page,
+    ProjectCreate,
+    ProjectDetail,
+    ProjectOut,
+    ProjectUpdate,
+)
 
 router = APIRouter(prefix="/projects", tags=["项目"])
 
@@ -18,6 +24,11 @@ def list_projects(
     q: Annotated[str | None, Query(description="编号或名称包含")] = None,
 ) -> Page[ProjectOut]:
     return queries.list_projects(s, q=q, limit=page.limit, offset=page.offset)
+
+
+@router.get("/{id}", summary="项目全貌：合同、订单（含付款节点的应收、已收、未收）、生产订单、出运")
+def get_project(id: int, s: SessionDep) -> ProjectDetail:
+    return queries.get_project(s, id)
 
 
 @router.post("", status_code=201, summary="新建项目")

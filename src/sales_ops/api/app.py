@@ -10,7 +10,7 @@ from importlib.metadata import version
 from fastapi import FastAPI
 
 from sales_ops.api.errors import register_error_handlers
-from sales_ops.api.routes import code_tables, customers, products, projects
+from sales_ops.api.routes import code_tables, customers, documents, products, projects
 from sales_ops.config import Settings
 from sales_ops.db import create_engine_from, make_session_factory
 
@@ -35,6 +35,6 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.session_factory = make_session_factory(engine)
     app.state.timezone = settings.timezone
     register_error_handlers(app)
-    for module in (projects, customers, products, code_tables):
+    for module in (projects, documents, customers, products, code_tables):
         app.include_router(module.router)
     return app
