@@ -2,7 +2,7 @@
 
 最后更新：2026-12-09（V1.2）
 
-**摘要**：业务数据中每个枚举的取值与含义。取值清单以 `src/sales_ops/business/vocab.py` 为准，数据库 CHECK 约束由它生成；本文只写含义与判定口径，规则编号指 `business-rules.md`。
+**摘要**：业务台账中每个枚举的取值与含义。取值清单以 `src/sales_ops/business/vocab.py` 为准，数据库 CHECK 约束由它生成；本文只写含义与判定口径，规则编号指 `business-rules.md`。
 
 ## 贸易术语 `Incoterm`（`incoterm`）
 

@@ -19,7 +19,7 @@
 ## 2. 目录与模块
 
 - src 布局：代码在 `src/sales_ops/`，以可编辑方式安装进 `.venv`；测试只能通过已安装的包导入代码。
-- 模块化单体：每个后台能力模块是 `sales_ops` 下的一个子包（`vision.md` 第 4 节）。已有：`business`（业务数据）。
+- 模块化单体：每个后台能力模块是 `sales_ops` 下的一个子包（`vision.md` 第 4 节）。已有：`business`（业务台账）。
 - 横向基础设施在包的顶层：`config.py`（配置）、`db.py`（数据库访问）、`cli.py`（命令行）。
 
 | 文件 | 职责 |
@@ -27,7 +27,7 @@
 | `config.py` | `Settings`；数据库地址的密码遮蔽；测试库地址推导 |
 | `db.py` | Engine 与 Session 工厂；ORM 基类与约束命名约定；指向给定库的 Alembic 配置 |
 | `business/vocab.py` | 业务枚举（`StrEnum`）与由枚举生成的 CHECK 约束 |
-| `business/models.py` | 业务数据的数据库模型（28 张表） |
+| `business/models.py` | 业务台账的数据库模型（28 张表） |
 | `business/demo.py` | 演示项目的种子数据 |
 | `cli.py` | 入口命令 `sales-ops` |
 | `migrations/` | Alembic 运行环境与迁移文件 |
