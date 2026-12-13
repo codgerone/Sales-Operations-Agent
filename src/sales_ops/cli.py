@@ -12,9 +12,9 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import ArgumentError, OperationalError, ProgrammingError
 
-from sales_ops.business.demo import DEMO_PROJECT_CODE, seed_demo
 from sales_ops.config import Settings, mask_url
 from sales_ops.db import alembic_config, create_engine_from, make_session_factory
+from sales_ops.ledger.demo import DEMO_PROJECT_CODE, seed_demo
 
 EXIT_OK = 0
 EXIT_CONFIG = 1

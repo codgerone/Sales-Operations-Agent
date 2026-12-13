@@ -3,9 +3,9 @@ from datetime import date
 from sqlalchemy import func, select, text
 
 from sales_ops import cli
-from sales_ops.business import models as m
-from sales_ops.business.demo import DEMO_PROJECT_CODE, seed_demo
 from sales_ops.config import Settings
+from sales_ops.ledger import models as m
+from sales_ops.ledger.demo import DEMO_PROJECT_CODE, seed_demo
 
 
 def _scalars(s, sql: str, **params):

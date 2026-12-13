@@ -59,7 +59,7 @@
 from sqlalchemy import select
 from sales_ops.config import Settings
 from sales_ops.db import create_engine_from, make_session_factory
-from sales_ops.business.models import Customer
+from sales_ops.ledger.models import Customer
 factory = make_session_factory(create_engine_from(Settings().database_url.get_secret_value()))
 with factory() as s, s.begin(): s.add(Customer(name="Acme Instruments GmbH", country="DEU"))
 

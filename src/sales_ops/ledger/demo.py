@@ -20,7 +20,7 @@ from typing import Any
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
-from sales_ops.business import models as m
+from sales_ops.ledger import models as m
 
 DEMO_PROJECT_CODE = "DEMO-01"
 

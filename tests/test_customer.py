@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from sales_ops.business.models import Customer
+from sales_ops.ledger.models import Customer
 
 
 def test_customer_round_trip(session):

@@ -1,4 +1,4 @@
-from sales_ops.business.vocab import AmountMethod, Incoterm, enum_check
+from sales_ops.ledger.vocab import AmountMethod, Incoterm, enum_check
 
 
 def test_enum_check_lists_every_value():
