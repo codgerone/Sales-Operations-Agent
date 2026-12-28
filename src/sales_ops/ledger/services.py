@@ -14,6 +14,7 @@
 from collections.abc import Iterable, Sequence
 from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 
 from pydantic import BaseModel
@@ -23,16 +24,28 @@ from sqlalchemy.orm import Session
 
 from sales_ops.ledger import models as m
 from sales_ops.ledger.errors import (
+    DUPLICATE_MESSAGES,
     Duplicate,
     ReferenceNotFound,
     from_integrity_error,
     violation,
 )
-from sales_ops.ledger.queries import get_existing, get_receipt
+from sales_ops.ledger.queries import (
+    get_delivery_event,
+    get_existing,
+    get_payment_request,
+    get_receipt,
+)
 from sales_ops.ledger.schemas import (
     CustomerCreate,
     CustomerOut,
     CustomerUpdate,
+    DeliveryEventCreate,
+    DeliveryEventOut,
+    DeliveryEventUpdate,
+    PaymentRequestCreate,
+    PaymentRequestOut,
+    PaymentRequestUpdate,
     ProductCreate,
     ProductOut,
     ProductUpdate,
@@ -135,6 +148,39 @@ def _check_actual_dates(today: date, dates: Iterable[tuple[str, date | None]]) -
     for label, value in dates:
         if value is not None and value > today:
             raise violation("actual_date_in_future", f"{label} {value} 晚于今天 {today}")
+
+
+# 一批货的交付环节，按先后顺序（规则 8.11）。前三个取自出运，送达取自出运批次，后三个是交付事件。
+DELIVERY_STEPS = {
+    "shipped": "交出",
+    "arrived": "到港",
+    "customs_cleared": "清关",
+    "delivered": "送达",
+    "installed": "安装完成",
+    "commissioned": "上线投运",
+    "accepted": "验收",
+}
+
+
+def _shipment_steps(shipment: Any, batch: Any) -> dict[str, date | None]:
+    """出运记录中的环节日期。清关等运输节点由同一次出运的各批共用（规则 8.10）。"""
+    return {
+        "shipped": shipment.shipped_on,
+        "arrived": shipment.arrived_on,
+        "customs_cleared": shipment.customs_cleared_on,
+        "delivered": batch.delivered_on,
+    }
+
+
+def _check_delivery_steps(order_delivery_id: int, steps: dict[str, date | None]) -> None:
+    """已登记日期的环节，后面的不早于前面的；没有日期的跳过。相邻两个都满足，任意两个就都满足。"""
+    recorded = [(label, steps[k]) for k, label in DELIVERY_STEPS.items() if steps.get(k)]
+    for (earlier, d1), (later, d2) in pairwise(recorded):
+        if d2 < d1:
+            raise violation(
+                "delivery_steps_out_of_order",
+                f"订单批次 {order_delivery_id} 的{later}日 {d2} 早于{earlier}日 {d1}",
+            )
 
 
 # ---------- 项目 ----------
@@ -313,3 +359,90 @@ def update_receipt(s: Session, id: int, data: ReceiptUpdate, *, today: date) -> 
 
 def delete_receipt(s: Session, id: int) -> None:
     _delete(s, m.PaymentReceipt, id)
+
+
+# ---------- 请款（规则 7.8） ----------
+
+
+def create_payment_request(
+    s: Session, data: PaymentRequestCreate, *, today: date
+) -> PaymentRequestOut:
+    _check_actual_dates(today, [("请款日", data.requested_on)])
+    _require(s, m.OrderPaymentNode, data.order_payment_node_id, ("order_payment_node_id",))
+    request = m.PaymentRequest(**data.model_dump())
+    s.add(request)
+    _flush(s)
+    return PaymentRequestOut.model_validate(request)
+
+
+def update_payment_request(
+    s: Session, id: int, data: PaymentRequestUpdate, *, today: date
+) -> PaymentRequestOut:
+    _check_actual_dates(today, [("请款日", _merged(get_payment_request(s, id), data).requested_on)])
+    request = get_existing(s, m.PaymentRequest, id)
+    _apply(request, _changes(data))
+    _flush(s)
+    return PaymentRequestOut.model_validate(request)
+
+
+def delete_payment_request(s: Session, id: int) -> None:
+    _delete(s, m.PaymentRequest, id)
+
+
+# ---------- 交付事件（规则 8.5、8.6、8.11） ----------
+
+
+def _check_delivery_event(
+    s: Session,
+    event: DeliveryEventCreate | DeliveryEventOut,
+    today: date,
+    event_id: int | None = None,
+) -> None:
+    batch_id = event.order_delivery_id
+    _check_actual_dates(today, [(f"{DELIVERY_STEPS[event.event_type]}日", event.occurred_on)])
+    _require(s, m.OrderDelivery, batch_id, ("order_delivery_id",))
+
+    others = {
+        e.event_type: e
+        for e in s.scalars(select(m.DeliveryEvent).filter_by(order_delivery_id=batch_id))
+        if e.id != event_id
+    }
+    if event.event_type in others:
+        # 先于环节先后检查：第二次验收应报"已登记过"，而不是日期先后。
+        constraint = "uq_delivery_event_order_delivery_id_event_type"
+        raise Duplicate(constraint, DUPLICATE_MESSAGES[constraint])
+
+    steps = {event_type: e.occurred_on for event_type, e in others.items()}
+    steps[event.event_type] = event.occurred_on
+    shipped = s.execute(
+        select(m.Shipment, m.ShipmentBatch)
+        .join(m.ShipmentBatch, m.ShipmentBatch.shipment_id == m.Shipment.id)
+        .where(m.ShipmentBatch.order_delivery_id == batch_id)
+    ).one_or_none()
+    if shipped is not None:
+        steps |= _shipment_steps(*shipped)
+    _check_delivery_steps(batch_id, steps)
+
+
+def create_delivery_event(
+    s: Session, data: DeliveryEventCreate, *, today: date
+) -> DeliveryEventOut:
+    _check_delivery_event(s, data, today)
+    event = m.DeliveryEvent(**data.model_dump())
+    s.add(event)
+    _flush(s)
+    return DeliveryEventOut.model_validate(event)
+
+
+def update_delivery_event(
+    s: Session, id: int, data: DeliveryEventUpdate, *, today: date
+) -> DeliveryEventOut:
+    _check_delivery_event(s, _merged(get_delivery_event(s, id), data), today, event_id=id)
+    event = get_existing(s, m.DeliveryEvent, id)
+    _apply(event, _changes(data))
+    _flush(s)
+    return DeliveryEventOut.model_validate(event)
+
+
+def delete_delivery_event(s: Session, id: int) -> None:
+    _delete(s, m.DeliveryEvent, id)

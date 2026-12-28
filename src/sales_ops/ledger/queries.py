@@ -19,9 +19,11 @@ from sales_ops.ledger.schemas import (
     CountryOut,
     CurrencyOut,
     CustomerOut,
+    DeliveryEventOut,
     OrderDetail,
     OutModel,
     Page,
+    PaymentRequestOut,
     ProductionOrderDetail,
     ProductOut,
     ProjectDetail,
@@ -318,6 +320,14 @@ def get_contract(s: Session, id: int) -> ContractDetail:
 
 def get_order(s: Session, id: int) -> OrderDetail:
     return _order_details(s, [get_existing(s, m.CustomerOrder, id)])[0]
+
+
+def get_payment_request(s: Session, id: int) -> PaymentRequestOut:
+    return PaymentRequestOut.model_validate(get_existing(s, m.PaymentRequest, id))
+
+
+def get_delivery_event(s: Session, id: int) -> DeliveryEventOut:
+    return DeliveryEventOut.model_validate(get_existing(s, m.DeliveryEvent, id))
 
 
 def get_receipt(s: Session, id: int) -> ReceiptDetail:

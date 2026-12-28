@@ -197,6 +197,57 @@ class ReceiptDetail(OutModel):
     allocations: list[ReceiptAllocationOut]
 
 
+# ---------- 事实：请款 ----------
+
+
+class PaymentRequestCreate(InModel):
+    order_payment_node_id: int
+    requested_on: date
+    invoice_no: str | None = None
+
+
+class PaymentRequestUpdate(FactUpdate):
+    OWNERSHIP = ("order_payment_node_id",)
+
+    requested_on: date = None
+    invoice_no: str | None = None
+
+
+class PaymentRequestOut(OutModel):
+    id: int
+    order_payment_node_id: int
+    requested_on: date
+    invoice_no: str | None
+
+
+# ---------- 事实：交付事件 ----------
+
+
+class DeliveryEventCreate(InModel):
+    order_delivery_id: int
+    event_type: DeliveryEventType
+    occurred_on: date
+    ref_no: str | None = None
+    note: str | None = None
+
+
+class DeliveryEventUpdate(FactUpdate):
+    OWNERSHIP = ("order_delivery_id", "event_type")
+
+    occurred_on: date = None
+    ref_no: str | None = None
+    note: str | None = None
+
+
+class DeliveryEventOut(OutModel):
+    id: int
+    order_delivery_id: int
+    event_type: DeliveryEventType
+    occurred_on: date
+    ref_no: str | None
+    note: str | None
+
+
 # ---------- 读模型：合同详情、订单详情、项目全貌 ----------
 # 子记录嵌套在所属的对象下，不重复；嵌套行不再列出指向父行的外键。
 

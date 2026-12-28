@@ -63,6 +63,7 @@ RULES = {
     "receipt_currency_mismatch": "7.12",
     "receipt_not_fully_allocated": "7.12",
     "node_over_received": "7.13",
+    "delivery_steps_out_of_order": "8.11",
 }
 
 
