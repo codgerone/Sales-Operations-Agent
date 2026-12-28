@@ -201,3 +201,31 @@ def test_serve_refuses_when_database_unreachable(monkeypatch):
     monkeypatch.setattr(cli, "Settings", lambda: Settings(_env_file=None))
     monkeypatch.setattr(cli.uvicorn, "run", lambda *a, **kw: pytest.fail("不应启动"))
     assert cli.main(["serve"]) == cli.EXIT_DB_UNREACHABLE
+
+
+# ---------- API 文档中的错误响应 ----------
+
+
+def test_docs_describe_errors_as_problem_json(client):
+    """文档中每个错误响应都是 application/problem+json 的 Problem，不再是 FastAPI 默认的格式。"""
+    schema = client.get("/openapi.json").json()
+    assert "HTTPValidationError" not in schema["components"]["schemas"]
+    for path, operations in schema["paths"].items():
+        for method, operation in operations.items():
+            errors = {s: r for s, r in operation["responses"].items() if s[0] in "45"}
+            assert "422" in errors, (method, path)
+            for status, response in errors.items():
+                assert set(response["content"]) == {"application/problem+json"}, (method, path)
+                content = response["content"]["application/problem+json"]
+                assert content["schema"] == {"$ref": "#/components/schemas/Problem"}
+                for code, example in content["examples"].items():
+                    assert example["value"]["code"] == code
+                    assert example["value"]["status"] == int(status)
+
+
+def test_docs_list_possible_error_codes(client):
+    operations = client.get("/openapi.json").json()["paths"]["/customers/{id}"]
+    responses = operations["delete"]["responses"]
+    assert set(responses) == {"204", "404", "409", "422"}
+    assert "`still_referenced`" in responses["409"]["description"]
+    assert "`reference_not_found`" in operations["patch"]["responses"]["422"]["description"]

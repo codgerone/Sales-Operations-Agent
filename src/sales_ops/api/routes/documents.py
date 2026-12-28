@@ -3,13 +3,18 @@
 from fastapi import APIRouter
 
 from sales_ops.api.deps import SessionDep
+from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries
 from sales_ops.ledger.schemas import ContractDetail, OrderDetail
 
 router = APIRouter(tags=["合同与订单"])
 
 
-@router.get("/contracts/{id}", summary="合同详情：表头、明细、批次、付款条款、版本与变更记录")
+@router.get(
+    "/contracts/{id}",
+    summary="合同详情：表头、明细、批次、付款条款、版本与变更记录",
+    responses=problem_responses("not_found", "validation_error"),
+)
 def get_contract(id: int, s: SessionDep) -> ContractDetail:
     return queries.get_contract(s, id)
 
@@ -17,6 +22,7 @@ def get_contract(id: int, s: SessionDep) -> ContractDetail:
 @router.get(
     "/orders/{id}",
     summary="订单详情：明细、批次（含出运与交付事件）、付款节点（含请款与到账）、版本与变更记录",
+    responses=problem_responses("not_found", "validation_error"),
 )
 def get_order(id: int, s: SessionDep) -> OrderDetail:
     return queries.get_order(s, id)

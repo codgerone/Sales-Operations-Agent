@@ -2,6 +2,8 @@
 
 - `title` 为状态码的标准短语（RFC 9110）；`type` 省略（即 about:blank）。
 - 不返回 SQL 与数据库的原始报错；意料之外的错误只写日志。
+- API 文档：各路由用 `problem_responses(...)` 声明可能返回的错误代码，`document_problem_responses`
+  把文档中错误响应的媒体类型改为 application/problem+json，与实际一致。
 """
 
 import logging
@@ -11,6 +13,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -42,6 +45,120 @@ STATUS = {
 
 # Python 3.11 的 HTTPStatus 仍用旧短语；RFC 9110 改名为 Unprocessable Content。
 TITLES = {422: "Unprocessable Content"}
+
+
+# ---------- 文档：错误响应的格式与各错误代码 ----------
+
+
+class FieldError(BaseModel):
+    loc: list[str | int] = Field(description='出错的位置，如 ["body", "country"]')
+    msg: str
+    type: str
+
+
+class Problem(BaseModel):
+    """错误响应（RFC 9457）。程序按 `code` 判断，`detail` 给人看。"""
+
+    title: str = Field(description="状态码的标准短语")
+    status: int
+    detail: str = Field(description="错在哪里")
+    code: str = Field(description="错误代码，见各接口 Responses 中的说明")
+    rule: str | None = Field(None, description="违反业务规则时：business-rules.md 中的规则编号")
+    errors: list[FieldError] | None = Field(None, description="格式不对或引用不存在时：哪些字段")
+    constraint: str | None = Field(None, description="被数据库约束拦下时：约束名")
+
+
+# 错误代码 → (状态码, 说明, 示例响应中特有的字段)
+ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
+    "validation_error": (
+        422,
+        "请求格式不对：缺字段、多字段、类型或取值不对；`errors` 指出字段",
+        {
+            "detail": "请求格式不对：body.id",
+            "errors": [
+                {
+                    "loc": ["body", "id"],
+                    "msg": "Extra inputs are not permitted",
+                    "type": "extra_forbidden",
+                }
+            ],
+        },
+    ),
+    "reference_not_found": (
+        422,
+        "引用的记录不存在；`errors` 指出字段",
+        {
+            "detail": "country：国家 XXX 不存在",
+            "errors": [
+                {
+                    "loc": ["body", "country"],
+                    "msg": "country：国家 XXX 不存在",
+                    "type": "reference_not_found",
+                }
+            ],
+        },
+    ),
+    "constraint_violation": (
+        422,
+        "被数据库约束拦下（上层校验漏掉的情况）；`constraint` 为约束名",
+        {"detail": "违反数据库约束", "constraint": "ck_product_product_type_enum"},
+    ),
+    "not_found": (404, "路径中的记录不存在", {"detail": "客户 42 不存在"}),
+    "duplicate": (
+        409,
+        "与已有记录重复（如编号已存在）；`constraint` 为约束名",
+        {"detail": "项目编号已存在", "constraint": "uq_project_code"},
+    ),
+    "still_referenced": (
+        409,
+        "仍被别的记录引用，不能删除；`constraint` 为约束名",
+        {"detail": "仍被合同引用，不能删除", "constraint": "fk_contract_customer_id_customer"},
+    ),
+}
+
+
+def _example(code: str) -> dict[str, Any]:
+    status, _, fields = ERROR_CODES[code]
+    title = TITLES.get(status) or HTTPStatus(status).phrase
+    return {"title": title, "status": status, "detail": fields["detail"], "code": code, **fields}
+
+
+def problem_responses(*codes: str) -> dict[int | str, dict[str, Any]]:
+    """路由的 `responses` 参数：按状态码列出这个接口可能返回的错误代码，每个代码一个示例。"""
+    by_status: dict[int, list[str]] = {}
+    for code in codes:
+        by_status.setdefault(ERROR_CODES[code][0], []).append(code)
+    return {
+        status: {
+            "model": Problem,
+            "description": "\n".join(f"- `{c}`：{ERROR_CODES[c][1]}" for c in group),
+            "content": {
+                "application/json": {"examples": {c: {"value": _example(c)} for c in group}}
+            },
+        }
+        for status, group in sorted(by_status.items())
+    }
+
+
+def document_problem_responses(app: FastAPI) -> None:
+    """文档中的错误响应：媒体类型改为 application/problem+json（FastAPI 默认写 application/json）。"""
+    generate = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema is None:
+            schema = generate()
+            for operations in schema["paths"].values():
+                for operation in operations.values():
+                    for status, response in operation.get("responses", {}).items():
+                        content = response.get("content", {})
+                        if status[0] in "45" and "application/json" in content:
+                            response["content"] = {PROBLEM_JSON: content["application/json"]}
+        return app.openapi_schema
+
+    app.openapi = openapi
+
+
+# ---------- 响应 ----------
 
 
 def problem(status: int, code: str, detail: str, **extensions: Any) -> JSONResponse:
