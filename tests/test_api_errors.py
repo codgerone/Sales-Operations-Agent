@@ -16,8 +16,9 @@ from sqlalchemy import text
 
 from sales_ops import cli
 from sales_ops.api.deps import SessionDep, get_today
+from sales_ops.api.errors import ERROR_CODES
 from sales_ops.config import Settings
-from sales_ops.ledger.errors import NotFound, ReferenceNotFound, RuleViolation
+from sales_ops.ledger.errors import RULES, NotFound, ReferenceNotFound, RuleViolation
 
 
 class ProbeBody(BaseModel):
@@ -229,3 +230,18 @@ def test_docs_list_possible_error_codes(client):
     assert set(responses) == {"204", "404", "409", "422"}
     assert "`still_referenced`" in responses["409"]["description"]
     assert "`reference_not_found`" in operations["patch"]["responses"]["422"]["description"]
+
+
+def test_docs_cover_every_rule(client):
+    """服务层的每个规则错误代码都写进了文档，且至少有一个接口列出它。"""
+    listed = {
+        code
+        for operations in client.get("/openapi.json").json()["paths"].values()
+        for operation in operations.values()
+        for response in operation["responses"].values()
+        for content in response.get("content", {}).values()
+        for code in content.get("examples", {})
+    }
+    for code, rule in RULES.items():
+        assert ERROR_CODES[code][2]["rule"] == rule
+        assert code in listed

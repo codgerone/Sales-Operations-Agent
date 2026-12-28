@@ -6,18 +6,29 @@
 - 输入是 schemas 中的写入模型，输出是输出模型；错误是 ledger.errors 中的异常，不是 HTTP 异常。
 - 引用的记录不存在时先查出并抛 ReferenceNotFound，指出是输入中的哪个字段；数据库约束是最后一道防线，
   flush 时的约束错误转换成 Duplicate / StillReferenced / ConstraintViolation。
+- 事实的规则检查（_check_xxx）在写入之前进行，对象是写入后的完整状态：新建时就是输入，修改时是
+  现有记录合并输入（_merged）。新建与修改因此共用同一份检查；被拒绝时会话里没有任何改动。
+- 一次违反多条规则时返回第一条：先查输入自身（至少一条子记录、重复、实际日期），再查与别的记录的关系。
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from sales_ops.ledger import models as m
-from sales_ops.ledger.errors import ReferenceNotFound, from_integrity_error
-from sales_ops.ledger.queries import get_existing
+from sales_ops.ledger.errors import (
+    Duplicate,
+    ReferenceNotFound,
+    from_integrity_error,
+    violation,
+)
+from sales_ops.ledger.queries import get_existing, get_receipt
 from sales_ops.ledger.schemas import (
     CustomerCreate,
     CustomerOut,
@@ -28,6 +39,9 @@ from sales_ops.ledger.schemas import (
     ProjectCreate,
     ProjectOut,
     ProjectUpdate,
+    ReceiptCreate,
+    ReceiptDetail,
+    ReceiptUpdate,
 )
 
 # ---------- 通用 ----------
@@ -62,6 +76,65 @@ def _delete(s: Session, model: type, id: int) -> None:
     """删除一行：子记录随之删除（CASCADE）；仍被别处引用时抛 StillReferenced。"""
     s.delete(get_existing(s, model, id))
     _flush(s, deleting=True)
+
+
+# ---------- 事实：通用 ----------
+
+
+def _merged(current: Any, data: BaseModel) -> Any:
+    """修改后的完整状态：现有记录的详情，换上客户端传了的字段。只供检查使用，不写入。"""
+    return current.model_copy(update={f: getattr(data, f) for f in data.model_fields_set})
+
+
+def _sync_children(
+    s: Session, model: type, parent_col: Any, parent_id: int, key: str, rows: list[dict[str, Any]]
+) -> list[Any]:
+    """子记录整体替换：按 key 对上的原行原地更新（id 不变），新的插入，没出现的删除。
+
+    新建时没有原行，全部插入。rows 中的 key 不重复，由调用方先检查。返回的对象与 rows 顺序一致。
+    """
+    with s.no_autoflush:
+        stmt = select(model).where(parent_col == parent_id)
+        existing = {getattr(obj, key): obj for obj in s.scalars(stmt)}
+    result = []
+    for row in rows:
+        obj = existing.pop(row.get(key), None)
+        if obj is None:
+            obj = model(**{parent_col.key: parent_id}, **row)
+            s.add(obj)
+        else:
+            _apply(obj, row)
+        result.append(obj)
+    for obj in existing.values():
+        s.delete(obj)
+    return result
+
+
+def _finish(s: Session) -> None:
+    """写入并让会话中的对象失效：返回值从数据库重新读取，数值精度与之后的查询一致。"""
+    _flush(s)
+    s.expire_all()
+
+
+def _check_children(rows: Sequence[Any], what: str) -> None:
+    if not rows:
+        raise violation("children_required", f"{what}至少要有一条")
+
+
+def _check_no_repeats(field: str, values: Iterable[Any], constraint: str) -> None:
+    """同一请求的子记录中，匹配键不能重复。"""
+    seen = set()
+    for value in values:
+        if value in seen:
+            raise Duplicate(constraint, f"{field} {value} 在请求中重复")
+        seen.add(value)
+
+
+def _check_actual_dates(today: date, dates: Iterable[tuple[str, date | None]]) -> None:
+    """登记为"实际"的日期不晚于当天（规则 9.1）。"""
+    for label, value in dates:
+        if value is not None and value > today:
+            raise violation("actual_date_in_future", f"{label} {value} 晚于今天 {today}")
 
 
 # ---------- 项目 ----------
@@ -129,3 +202,114 @@ def update_product(s: Session, id: int, data: ProductUpdate) -> ProductOut:
 
 def delete_product(s: Session, id: int) -> None:
     _delete(s, m.Product, id)
+
+
+# ---------- 到账与分配（规则 7.8、7.12、7.13） ----------
+
+
+def _check_receipt(
+    s: Session, receipt: ReceiptCreate | ReceiptDetail, today: date, receipt_id: int | None = None
+) -> None:
+    allocations = receipt.allocations
+    _check_children(allocations, "到账的分配")
+    _check_no_repeats(
+        "order_payment_node_id",
+        (a.order_payment_node_id for a in allocations),
+        "uq_receipt_allocation_receipt_id_order_payment_node_id",
+    )
+    _check_actual_dates(today, [("到账日", receipt.received_on)])
+    _require(s, m.Customer, receipt.customer_id, ("customer_id",))
+    _require(s, m.Currency, receipt.currency, ("currency",))
+
+    node_ids = [a.order_payment_node_id for a in allocations]
+    nodes = {
+        row.id: row
+        for row in s.execute(
+            select(
+                m.OrderPaymentNode.id,
+                m.OrderPaymentNode.amount,
+                m.CustomerOrder.customer_id,
+                m.CustomerOrder.currency,
+            )
+            .join(m.CustomerOrder, m.CustomerOrder.id == m.OrderPaymentNode.order_id)
+            .where(m.OrderPaymentNode.id.in_(node_ids))
+        )
+    }
+    for i, node_id in enumerate(node_ids):
+        if node_id not in nodes:
+            field = ("allocations", i, "order_payment_node_id")
+            raise ReferenceNotFound(field, "order_payment_node", node_id)
+    for node in nodes.values():
+        if node.customer_id != receipt.customer_id:
+            raise violation(
+                "receipt_customer_mismatch",
+                f"付款节点 {node.id} 属于客户 {node.customer_id}，到账来自客户 {receipt.customer_id}",
+            )
+    for node in nodes.values():
+        if node.currency != receipt.currency:
+            raise violation(
+                "receipt_currency_mismatch",
+                f"付款节点 {node.id} 的订单币种为 {node.currency}，到账币种为 {receipt.currency}",
+            )
+
+    allocated = sum((a.amount for a in allocations), Decimal(0))
+    if allocated != receipt.amount:
+        raise violation(
+            "receipt_not_fully_allocated",
+            f"到账金额 {receipt.amount:.2f}，分配之和 {allocated:.2f}，两者必须相等",
+        )
+
+    # 其他到账已分给这些节点的金额；修改时不算这笔到账原来的分配。
+    stmt = (
+        select(m.ReceiptAllocation.order_payment_node_id, func.sum(m.ReceiptAllocation.amount))
+        .where(m.ReceiptAllocation.order_payment_node_id.in_(node_ids))
+        .group_by(m.ReceiptAllocation.order_payment_node_id)
+    )
+    if receipt_id is not None:
+        stmt = stmt.where(m.ReceiptAllocation.receipt_id != receipt_id)
+    others = {node_id: amount for node_id, amount in s.execute(stmt)}
+    for a in allocations:
+        node, other = nodes[a.order_payment_node_id], others.get(a.order_payment_node_id, 0)
+        if other + a.amount > node.amount:
+            raise violation(
+                "node_over_received",
+                f"付款节点 {node.id} 应收 {node.amount:.2f}，其他到账已分 {other:.2f}，"
+                f"这笔再分 {a.amount:.2f} 就超过应收",
+            )
+
+
+def _write_allocations(s: Session, receipt_id: int, data: ReceiptCreate | ReceiptUpdate) -> None:
+    _sync_children(
+        s,
+        m.ReceiptAllocation,
+        m.ReceiptAllocation.receipt_id,
+        receipt_id,
+        "order_payment_node_id",
+        [a.model_dump() for a in data.allocations],
+    )
+
+
+def create_receipt(s: Session, data: ReceiptCreate, *, today: date) -> ReceiptDetail:
+    _check_receipt(s, data, today)
+    receipt = m.PaymentReceipt(**data.model_dump(exclude={"allocations"}))
+    s.add(receipt)
+    _flush(s)
+    receipt_id = receipt.id
+    _write_allocations(s, receipt_id, data)
+    _finish(s)
+    return get_receipt(s, receipt_id)
+
+
+def update_receipt(s: Session, id: int, data: ReceiptUpdate, *, today: date) -> ReceiptDetail:
+    _check_receipt(s, _merged(get_receipt(s, id), data), today, receipt_id=id)
+    changes = _changes(data)
+    changes.pop("allocations", None)
+    _apply(get_existing(s, m.PaymentReceipt, id), changes)
+    if "allocations" in data.model_fields_set:
+        _write_allocations(s, id, data)
+    _finish(s)
+    return get_receipt(s, id)
+
+
+def delete_receipt(s: Session, id: int) -> None:
+    _delete(s, m.PaymentReceipt, id)

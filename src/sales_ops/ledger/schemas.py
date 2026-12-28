@@ -5,16 +5,18 @@
 - 写入模型 `extra="forbid"`：未知字段是错误，不静默忽略。
 - 修改模型（XxxUpdate）按 JSON Merge Patch：没传的字段不变，传 null 的清空。
   非空列写成 `字段: 类型 = None`：可以不传，传 null 时校验失败（默认值不参与校验）。
-  归属字段不出现在修改模型中（规则 9.3）。
+  归属字段不出现在修改模型中，传了就抛 ownership_immutable（规则 9.3，见 FactUpdate）。
+  子记录列表传了就整体替换：列表里每一项都是完整的一行，没写的可空字段为空。
 - 输出模型不含 `created_at` 与复合外键的冗余列。
 """
 
 from datetime import date
 from decimal import Decimal
-from typing import Annotated, Any, Generic, TypeVar
+from typing import Annotated, Any, ClassVar, Generic, TypeVar
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from sales_ops.ledger.errors import violation
 from sales_ops.ledger.vocab import (
     AmountMethod,
     AnchorEvent,
@@ -33,11 +35,33 @@ from sales_ops.ledger.vocab import (
 Code3 = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
 # 必填的文本：去掉首尾空白后不能为空
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# 登记的金额：大于 0，位数与数据库 NUMERIC(18, 2) 一致（多出的小数位是错误，不四舍五入）
+Money = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
 
 
 class InModel(BaseModel):
     # use_enum_values：枚举存为取值字符串，与数据库的 TEXT + CHECK 一致。
     model_config = ConfigDict(extra="forbid", use_enum_values=True)
+
+
+class FactUpdate(InModel):
+    """事实的修改模型。归属挂错了，删除后重新登记，不能改（规则 9.3）。
+
+    传了归属字段就抛 RuleViolation，不是"未知字段"的校验错误：调用方由此知道该怎么更正。
+    Pydantic 只收集 ValueError 与 AssertionError，其他异常原样抛出，所以各调用方都能按业务错误处理。
+    """
+
+    OWNERSHIP: ClassVar[tuple[str, ...]] = ()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_ownership(cls, data: Any) -> Any:
+        for field in cls.OWNERSHIP:
+            if isinstance(data, dict) and field in data:
+                raise violation(
+                    "ownership_immutable", f"{field} 登记后不能修改；挂错了请删除后重新登记"
+                )
+        return data
 
 
 class OutModel(BaseModel):
@@ -126,6 +150,51 @@ class ProductOut(OutModel):
     model: str
     name: str
     product_type: ProductType
+
+
+# ---------- 事实：到账 ----------
+
+
+class ReceiptAllocationIn(InModel):
+    order_payment_node_id: int
+    amount: Money
+
+
+class ReceiptCreate(InModel):
+    customer_id: int
+    received_on: date
+    currency: Code3
+    amount: Money
+    bank_ref: str | None = None
+    allocations: list[ReceiptAllocationIn] = Field(
+        description="分给哪些付款节点；分配之和等于到账金额"
+    )
+
+
+class ReceiptUpdate(FactUpdate):
+    OWNERSHIP = ("customer_id",)
+
+    received_on: date = None
+    currency: Code3 = None
+    amount: Money = None
+    bank_ref: str | None = None
+    allocations: list[ReceiptAllocationIn] = Field(None, description="传了就整体替换")
+
+
+class ReceiptAllocationOut(OutModel):
+    id: int
+    order_payment_node_id: int
+    amount: Decimal
+
+
+class ReceiptDetail(OutModel):
+    id: int
+    customer_id: int
+    received_on: date
+    currency: str
+    amount: Decimal
+    bank_ref: str | None
+    allocations: list[ReceiptAllocationOut]
 
 
 # ---------- 读模型：合同详情、订单详情、项目全貌 ----------

@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sales_ops.ledger.errors import (
+    RULES,
     ConstraintError,
     ConstraintViolation,
     Duplicate,
@@ -68,6 +69,11 @@ class Problem(BaseModel):
     constraint: str | None = Field(None, description="被数据库约束拦下时：约束名")
 
 
+def _rule(code: str, description: str, detail: str) -> tuple[int, str, dict[str, Any]]:
+    rule = RULES[code]
+    return 422, f"{description}（规则 {rule}）", {"detail": detail, "rule": rule}
+
+
 # 错误代码 → (状态码, 说明, 示例响应中特有的字段)
 ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
     "validation_error": (
@@ -113,6 +119,38 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
         409,
         "仍被别的记录引用，不能删除；`constraint` 为约束名",
         {"detail": "仍被合同引用，不能删除", "constraint": "fk_contract_customer_id_customer"},
+    ),
+    # ---------- 违反业务规则：`rule` 为规则编号（ledger/errors.py 的 RULES） ----------
+    "children_required": _rule("children_required", "子记录至少要有一条", "到账的分配至少要有一条"),
+    "ownership_immutable": _rule(
+        "ownership_immutable",
+        "归属登记后不能修改；挂错了删除后重新登记",
+        "customer_id 登记后不能修改；挂错了请删除后重新登记",
+    ),
+    "actual_date_in_future": _rule(
+        "actual_date_in_future",
+        "登记为实际的日期晚于今天",
+        "到账日 2026-12-31 晚于今天 2026-12-28",
+    ),
+    "receipt_customer_mismatch": _rule(
+        "receipt_customer_mismatch",
+        "到账分给了别的客户的付款节点",
+        "付款节点 4 属于客户 1，到账来自客户 2",
+    ),
+    "receipt_currency_mismatch": _rule(
+        "receipt_currency_mismatch",
+        "到账币种与付款节点所在订单的币种不同",
+        "付款节点 4 的订单币种为 USD，到账币种为 EUR",
+    ),
+    "receipt_not_fully_allocated": _rule(
+        "receipt_not_fully_allocated",
+        "分配之和不等于到账金额",
+        "到账金额 5000.00，分配之和 4000.00，两者必须相等",
+    ),
+    "node_over_received": _rule(
+        "node_over_received",
+        "付款节点累计分到的金额超过应收金额",
+        "付款节点 4 应收 9600.00，其他到账已分 5000.00，这笔再分 5000.00 就超过应收",
     ),
 }
 

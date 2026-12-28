@@ -54,6 +54,18 @@ DUPLICATE_MESSAGES = {
 }
 
 
+# 登记时检查的规则：错误代码 → 规则编号（docs/business-rules.md；"ER 图"指 docs/business-model.mmd）。
+RULES = {
+    "children_required": "ER 图",
+    "ownership_immutable": "9.3",
+    "actual_date_in_future": "9.1",
+    "receipt_customer_mismatch": "7.12",
+    "receipt_currency_mismatch": "7.12",
+    "receipt_not_fully_allocated": "7.12",
+    "node_over_received": "7.13",
+}
+
+
 def table_label(table: str | None) -> str:
     return TABLE_LABELS.get(table or "", table or "其他记录")
 
@@ -94,6 +106,11 @@ class RuleViolation(LedgerError):
     def __init__(self, code: str, rule: str, detail: str) -> None:
         super().__init__(detail)
         self.code, self.rule = code, rule
+
+
+def violation(code: str, detail: str) -> RuleViolation:
+    """按 RULES 补上规则编号。用法：`raise violation("node_over_received", "……")`。"""
+    return RuleViolation(code, RULES[code], detail)
 
 
 class ConstraintError(LedgerError):

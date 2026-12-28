@@ -26,16 +26,21 @@ from sales_ops.ledger.schemas import (
     ProductOut,
     ProjectDetail,
     ProjectOut,
+    ReceiptDetail,
     ShipmentDetail,
 )
 
 O = TypeVar("O", bound=OutModel)
 
 
-def _page(s: Session, stmt: Select, out: type[O], *, limit: int, offset: int) -> Page[O]:
-    """stmt 已带过滤与排序；total 是过滤后的总行数。"""
+def _page_rows(s: Session, stmt: Select, *, limit: int, offset: int) -> tuple[list[Any], int]:
+    """本页的行与总行数。stmt 已带过滤与排序；总行数是过滤后的。"""
     total = s.scalar(select(func.count()).select_from(stmt.order_by(None).subquery()))
-    rows = s.scalars(stmt.limit(limit).offset(offset))
+    return list(s.scalars(stmt.limit(limit).offset(offset))), total
+
+
+def _page(s: Session, stmt: Select, out: type[O], *, limit: int, offset: int) -> Page[O]:
+    rows, total = _page_rows(s, stmt, limit=limit, offset=offset)
     return Page[out](items=[out.model_validate(r) for r in rows], total=total)
 
 
@@ -295,12 +300,38 @@ def _shipment_details(s: Session, shipments: list[m.Shipment]) -> list[ShipmentD
     ]
 
 
+def _receipt_details(s: Session, receipts: list[m.PaymentReceipt]) -> list[ReceiptDetail]:
+    allocations = _children(
+        s, m.ReceiptAllocation, m.ReceiptAllocation.receipt_id, [r.id for r in receipts]
+    )
+    return [
+        ReceiptDetail.model_validate(
+            {**_cols(r), "allocations": [_cols(a) for a in allocations[r.id]]}
+        )
+        for r in receipts
+    ]
+
+
 def get_contract(s: Session, id: int) -> ContractDetail:
     return _contract_details(s, [get_existing(s, m.Contract, id)])[0]
 
 
 def get_order(s: Session, id: int) -> OrderDetail:
     return _order_details(s, [get_existing(s, m.CustomerOrder, id)])[0]
+
+
+def get_receipt(s: Session, id: int) -> ReceiptDetail:
+    return _receipt_details(s, [get_existing(s, m.PaymentReceipt, id)])[0]
+
+
+def list_receipts(
+    s: Session, *, customer_id: int | None, limit: int, offset: int
+) -> Page[ReceiptDetail]:
+    stmt = select(m.PaymentReceipt).order_by(m.PaymentReceipt.received_on, m.PaymentReceipt.id)
+    if customer_id is not None:
+        stmt = stmt.where(m.PaymentReceipt.customer_id == customer_id)
+    rows, total = _page_rows(s, stmt, limit=limit, offset=offset)
+    return Page[ReceiptDetail](items=_receipt_details(s, rows), total=total)
 
 
 def get_project(s: Session, id: int) -> ProjectDetail:
