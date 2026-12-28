@@ -3,20 +3,29 @@
 - 测试只连库名以 `_test` 结尾的库，绝不碰开发库。
 - 连不上数据库时整轮测试以清楚的消息终止，不跳过（跳过会让"全部通过"失去意义）。
 - 每个数据测试在一个外层事务中运行，Session 以保存点方式加入，测试结束整体回滚。
+- API 测试用 `client`：应用的会话换成上面的测试会话，"今天"固定为 `TODAY`。
 """
+
+from datetime import date
 
 import pytest
 from alembic import command
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from sales_ops.api.app import create_app
+from sales_ops.api.deps import get_session, get_today
 from sales_ops.config import TEST_DATABASE_SUFFIX, Settings, mask_url, resolve_test_database_url
 from sales_ops.db import CONNECT_TIMEOUT_SECONDS, alembic_config, create_engine_from
 
 MIGRATIONS_DATABASE_SUFFIX = "_migrations_test"
+
+TODAY = date(2026, 12, 13)  # API 测试中的"今天"
 
 
 def require_test_database(url: str) -> None:
@@ -107,3 +116,29 @@ def session(engine: Engine):
         finally:
             s.close()
             outer.rollback()
+
+
+@pytest.fixture
+def app(session: Session, test_database_url: str) -> FastAPI:
+    """用测试库配置创建的应用；每个请求用同一个测试会话，"今天"固定。"""
+    app = create_app(Settings(database_url=test_database_url, _env_file=None))
+
+    def test_session():
+        # 测试准备的数据相当于请求之前已提交的数据：先提交（只释放保存点），
+        # 这个请求出错时只回滚它自己的改动。
+        session.commit()
+        try:
+            yield session
+        finally:
+            # 与正式环境关闭 Session 一致：没提交的改动回滚，不影响同一测试中之后的请求。
+            session.rollback()
+
+    app.dependency_overrides[get_session] = test_session
+    app.dependency_overrides[get_today] = lambda: TODAY
+    return app
+
+
+@pytest.fixture
+def client(app: FastAPI):
+    with TestClient(app) as c:
+        yield c

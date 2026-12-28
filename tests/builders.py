@@ -8,7 +8,7 @@ from itertools import count
 
 from sqlalchemy.orm import Session
 
-from sales_ops.business import models as m
+from sales_ops.ledger import models as m
 
 _seq = count(1)
 

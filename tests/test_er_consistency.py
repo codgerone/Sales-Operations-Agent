@@ -11,9 +11,9 @@ import pytest
 from sqlalchemy import CHAR, BigInteger, Date, Integer, Numeric, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 
-from sales_ops.business import models  # noqa: F401  注册模型到 Base.metadata
 from sales_ops.config import PROJECT_ROOT
 from sales_ops.db import Base
+from sales_ops.ledger import models  # noqa: F401  注册模型到 Base.metadata
 
 ER_FILE = PROJECT_ROOT / "docs" / "business-model.mmd"
 

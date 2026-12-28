@@ -1,16 +1,21 @@
 # 系统概览
 
-最后更新：2026-12-09（V1.2 业务数据模型）
+最后更新：2026-12-28（V1.3 业务台账 API）
 
 本文写系统现在能做什么、怎么准备环境与运行、怎么验收。架构与约定见 `design.md`。
 
 ## 1. 现在能做什么
 
 - 工程骨架：配置、本机数据库、数据库访问、迁移、测试与命令行检查。
-- 业务数据模型：`business-model.mmd` 中的 28 张表（主数据与代码表、合同层、订单层、生产、出运与交付、收款），约束由数据库保证，违反规则的数据写不进去。
+- 业务台账的数据模型：`business-model.mmd` 中的 28 张表（主数据与代码表、合同层、订单层、生产、出运与交付、收款），约束由数据库保证，违反规则的数据写不进去。
 - 演示数据：`sales-ops seed-demo` 写入一个虚构项目，从签约、补充合同、下单到生产、出运、交付、收款。
 - 收款状态、是否按时交付等状态不存储，用 SQL 由事实算出。
-- 数据只能由种子数据或直接写库写入；没有 API、界面与 LLM 调用。
+- 业务台账 API（`sales-ops serve`，在 API 文档页操作）：
+  - 查询：项目全貌（合同、订单、生产、出运，付款节点附应收、已收、未收），合同与订单详情，主数据、代码表与到账的列表；
+  - 登记、修改、删除：项目、客户、产品；生产订单、出运、交付事件、请款、到账；
+  - 违反业务规则的写入被拒绝，错误响应给出错误代码与 `business-rules.md` 的规则编号。
+- 合同与订单只能查询，写入等导入流程（第 4 阶段）。
+- 没有鉴权（只在本机监听）、并发控制、审计、界面与 LLM 调用。
 
 ## 2. 准备环境
 
@@ -34,6 +39,7 @@
 |---|---|
 | `uv run sales-ops check` | 检查配置、数据库连接与迁移版本 |
 | `uv run sales-ops seed-demo` | 写入演示项目 `DEMO-01`；已存在时跳过 |
+| `uv run sales-ops serve [--port 8000]` | 启动 API，只监听 `127.0.0.1`；API 文档页为 `http://127.0.0.1:8000/docs` |
 | `uv run alembic upgrade head` / `downgrade base` | 迁移到最新 / 撤销全部迁移 |
 | `uv run alembic current` / `history` | 当前迁移版本 / 迁移链 |
 | `uv run alembic revision --autogenerate -m "<说明>"` | 由模型与数据库的差异生成迁移草稿（须人工审核） |
@@ -42,7 +48,7 @@
 | `docker compose stop db` / `start db` | 停止 / 启动数据库 |
 | `docker compose exec db psql -U sales_ops` | 进入数据库命令行 |
 
-`sales-ops check` 与 `seed-demo` 的退出码：
+`sales-ops check`、`seed-demo` 与 `serve`（启动前检查）的退出码：
 
 | 退出码 | 含义 |
 |---|---|
@@ -51,15 +57,22 @@
 | 2 | 连不上数据库 |
 | 3 | 迁移未执行或不是最新（`seed-demo`：表不存在） |
 
-## 4. 写入与读取
+## 4. 使用 API
 
-在 `uv run python` 中粘贴（数据库已迁移到最新）：
+- 启动 `sales-ops serve`，在 `/docs` 页面上展开接口，点 "Try it out"，填参数后执行。每个接口列出可能返回的错误代码与示例。
+- 演示项目的内容与各记录的 id 写在 `src/sales_ops/ledger/demo.py` 开头。
+- 修改（`PATCH`）：没传的字段不变，传 `null` 清空；传子记录列表时整体替换，要列出全部行，每行写全字段。
+- API 文档页的样式与脚本从 `cdn.jsdelivr.net` 加载，页面空白时检查网络代理。
+
+## 5. 在代码中读写
+
+直接写库只经过数据库约束，不经过服务层的规则检查；正式的写入走 API 或服务函数。在 `uv run python` 中粘贴（数据库已迁移到最新）：
 
 ```python
 from sqlalchemy import select
 from sales_ops.config import Settings
 from sales_ops.db import create_engine_from, make_session_factory
-from sales_ops.business.models import Customer
+from sales_ops.ledger.models import Customer
 factory = make_session_factory(create_engine_from(Settings().database_url.get_secret_value()))
 with factory() as s, s.begin(): s.add(Customer(name="Acme Instruments GmbH", country="DEU"))
 
@@ -69,7 +82,8 @@ with factory() as s: print([(c.id, c.name, c.created_at) for c in s.scalars(sele
 
 第一个 `with` 写入并提交；第二个 `with` 用新的 Session 查询并打印。`id` 与 `created_at` 由数据库生成。`country` 是 ISO 3166-1 三位字母代码，不在代码表中时被外键拒绝。
 
-## 5. 验收
+## 6. 验收
 
 - 自动检查：`uv run pytest`、`uv run ruff check`、`uv run ruff format --check` 全部通过。
+- 登记规则的验收步骤写成了测试（`tests/test_api_acceptance.py`），在演示项目上依次执行。
 - 测试使用单独的测试库（`<库名>_test`，迁移往返测试另用 `<库名>_migrations_test`），不影响开发库；库不存在时自动创建。

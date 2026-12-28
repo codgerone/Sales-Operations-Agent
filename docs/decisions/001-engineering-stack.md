@@ -25,4 +25,4 @@ V1.1 建立之后所有版本共用的工程骨架，需要确定 Python 版本�
 ## 影响
 
 - 进程内接入 Minimal-RAG 时，依赖兼容性由 uv 在锁定时检查。
-- 测试必须连接运行中的 PostgreSQL（`design.md` 第 8 节）。
+- 测试必须连接运行中的 PostgreSQL（`design.md` 第 9 节）。

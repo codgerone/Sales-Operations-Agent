@@ -3,8 +3,9 @@
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -23,6 +24,21 @@ class Settings(BaseSettings):
     )
 
     database_url: SecretStr
+    # 业务时区：决定"今天"是哪一天（规则 9.1）。服务器常用 UTC，北京时间早上 8 点前的 UTC 日期还是前一天。
+    business_timezone: str = "Asia/Shanghai"
+
+    @field_validator("business_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"未知的时区：{value}") from exc
+        return value
+
+    @property
+    def timezone(self) -> ZoneInfo:
+        return ZoneInfo(self.business_timezone)
 
 
 def mask_url(url: str) -> str:

@@ -1,4 +1,4 @@
-"""业务数据的数据库模型：docs/business-model.mmd 中实体的物理实现。
+"""业务台账的数据库模型：docs/business-model.mmd 中实体的物理实现。
 
 约定（docs/design.md 第 5 节）：
 - 表名、字段名 = ER 图实体名、属性名的小写形式；ER 图之外只多出 `created_at` 与复合外键用的冗余列。
@@ -30,7 +30,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sales_ops.business.vocab import (
+from sales_ops.db import Base
+from sales_ops.ledger.vocab import (
     AmountMethod,
     AnchorEvent,
     AppliesTo,
@@ -44,7 +45,6 @@ from sales_ops.business.vocab import (
     Source,
     enum_check,
 )
-from sales_ops.db import Base
 
 # 外键的删除规则
 CASCADE = "CASCADE"

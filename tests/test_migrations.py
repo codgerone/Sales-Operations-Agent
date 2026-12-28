@@ -6,8 +6,8 @@ from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import CheckConstraint, inspect, text
 
-from sales_ops.business import models  # noqa: F401  注册模型到 Base.metadata
 from sales_ops.db import Base, alembic_config, create_engine_from
+from sales_ops.ledger import models  # noqa: F401  注册模型到 Base.metadata
 
 CREATE_CUSTOMER = "be4f2bce3a48"
 ADD_CUSTOMER_COUNTRY = "5a9323a40318"

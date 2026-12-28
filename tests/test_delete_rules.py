@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from sales_ops.business import models as m
+from sales_ops.ledger import models as m
 
 
 def _count(s, model, **where) -> int:
