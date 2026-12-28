@@ -64,9 +64,17 @@ RULES = {
     "receipt_not_fully_allocated": "7.12",
     "node_over_received": "7.13",
     "cross_project_batch": "2.4",
+    "production_product_mismatch": "8.4",
+    "production_allocation_mismatch": "8.12",
     "delivery_date_not_d_group": "8.8",
     "customs_date_not_ddp": "8.8",
     "delivery_steps_out_of_order": "8.11",
+}
+
+
+# 上层没有单独检查、由 CHECK 约束拦下的情况：配中文说明。
+CHECK_MESSAGES = {
+    "ck_production_order_completed_after_issued": "生产订单的实际完成日期早于下达日期",
 }
 
 
@@ -160,4 +168,4 @@ def from_integrity_error(exc: IntegrityError, *, deleting: bool) -> ConstraintEr
         return ConstraintViolation(f"{table}.{column}", f"{table_label(table)}的 {column} 不能为空")
     if sqlstate == "23503":
         return ConstraintViolation(constraint, "引用的记录不存在")
-    return ConstraintViolation(constraint, "违反数据库约束")
+    return ConstraintViolation(constraint, CHECK_MESSAGES.get(constraint, "违反数据库约束"))

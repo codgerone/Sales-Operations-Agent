@@ -16,6 +16,7 @@ from sales_ops.api.routes import (
     delivery_events,
     documents,
     payment_requests,
+    production_orders,
     products,
     projects,
     receipts,
@@ -48,6 +49,7 @@ def create_app(settings: Settings) -> FastAPI:
     for module in (
         projects,
         documents,
+        production_orders,
         shipments,
         delivery_events,
         payment_requests,

@@ -157,6 +157,16 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
         "出运或生产订单含有别的项目的批次",
         "订单批次 3 属于项目 2，不是 1",
     ),
+    "production_product_mismatch": _rule(
+        "production_product_mismatch",
+        "生产明细的产品与分配指向的订单明细的产品不同",
+        "第 1 行生产明细的产品为 1，订单批次明细 2 的产品为 2",
+    ),
+    "production_allocation_mismatch": _rule(
+        "production_allocation_mismatch",
+        "一行生产明细的分配之和不等于这一行的数量",
+        "第 1 行生产明细的数量为 100.000，分配之和 90.000，两者必须相等",
+    ),
     "delivery_date_not_d_group": _rule(
         "delivery_date_not_d_group",
         "非 D 组术语（DAP、DPU、DDP）的批次填了预计或实际送达日",

@@ -37,6 +37,8 @@ Code3 = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 # 登记的金额：大于 0，位数与数据库 NUMERIC(18, 2) 一致（多出的小数位是错误，不四舍五入）
 Money = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+# 登记的数量：大于 0，位数与 NUMERIC(18, 3) 一致
+Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=3)]
 
 
 class InModel(BaseModel):
@@ -284,6 +286,48 @@ class ShipmentUpdate(FactUpdate):
     customs_cleared_on: date | None = Field(None, description="清关日，仅出运含 DDP 批次时")
     batches: list[ShipmentBatchIn] = Field(
         None, description="传了就整体替换：要列出全部批次，每批写全字段，没写的字段清空"
+    )
+
+
+# ---------- 事实：生产订单 ----------
+
+
+class ProductionAllocationIn(InModel):
+    order_delivery_line_id: int
+    quantity: Quantity
+
+
+class ProductionLineCreate(InModel):
+    product_id: int
+    spec_note: str | None = None
+    quantity: Quantity
+    allocations: list[ProductionAllocationIn] = Field(
+        description="分给哪些订单批次明细；分配之和等于这一行的数量"
+    )
+
+
+class ProductionLineUpdate(ProductionLineCreate):
+    id: int | None = Field(None, description="已有明细的 id；新增的行不写")
+
+
+class ProductionOrderCreate(InModel):
+    project_id: int
+    production_no: Text
+    issued_on: date
+    required_by: date | None = None
+    completed_on: date | None = None
+    lines: list[ProductionLineCreate]
+
+
+class ProductionOrderUpdate(FactUpdate):
+    OWNERSHIP = ("project_id",)
+
+    production_no: Text = None
+    issued_on: date = None
+    required_by: date | None = None
+    completed_on: date | None = None
+    lines: list[ProductionLineUpdate] = Field(
+        None, description="传了就整体替换：要列出全部明细，已有的行带 id，每行写全字段与分配"
     )
 
 

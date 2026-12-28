@@ -34,6 +34,7 @@ from sales_ops.ledger.queries import (
     get_delivery_event,
     get_existing,
     get_payment_request,
+    get_production_order,
     get_receipt,
     get_shipment,
 )
@@ -48,6 +49,9 @@ from sales_ops.ledger.schemas import (
     PaymentRequestOut,
     PaymentRequestUpdate,
     ProductCreate,
+    ProductionOrderCreate,
+    ProductionOrderDetail,
+    ProductionOrderUpdate,
     ProductOut,
     ProductUpdate,
     ProjectCreate,
@@ -551,3 +555,129 @@ def update_shipment(s: Session, id: int, data: ShipmentUpdate, *, today: date) -
 
 def delete_shipment(s: Session, id: int) -> None:
     _delete(s, m.Shipment, id)
+
+
+# ---------- 生产订单、明细与分配（规则 2.4、8.4、8.12） ----------
+
+
+def _check_production_order(
+    s: Session, order: ProductionOrderCreate | ProductionOrderDetail, today: date
+) -> None:
+    lines = order.lines
+    _check_children(lines, "生产订单的明细")
+    for i, line in enumerate(lines, 1):
+        _check_children(line.allocations, f"第 {i} 行生产明细的分配")
+        _check_no_repeats(
+            f"第 {i} 行生产明细的 order_delivery_line_id",
+            (a.order_delivery_line_id for a in line.allocations),
+            "uq_production_allocation_line_pair",
+        )
+    _check_actual_dates(
+        today, [("生产下达日", order.issued_on), ("生产完成日", order.completed_on)]
+    )
+    _require(s, m.Project, order.project_id, ("project_id",))
+    for i, line in enumerate(lines):
+        _require(s, m.Product, line.product_id, ("lines", i, "product_id"))
+
+    # 分配指向的批次明细：所在订单的项目，所在订单明细的产品
+    ids = {a.order_delivery_line_id for line in lines for a in line.allocations}
+    targets = {
+        row.id: row
+        for row in s.execute(
+            select(m.OrderDeliveryLine.id, m.CustomerOrder.project_id, m.OrderItem.product_id)
+            .join(m.OrderItem, m.OrderItem.id == m.OrderDeliveryLine.order_item_id)
+            .join(m.CustomerOrder, m.CustomerOrder.id == m.OrderDeliveryLine.order_id)
+            .where(m.OrderDeliveryLine.id.in_(ids))
+        )
+    }
+    for i, line in enumerate(lines):
+        for j, a in enumerate(line.allocations):
+            if a.order_delivery_line_id not in targets:
+                field = ("lines", i, "allocations", j, "order_delivery_line_id")
+                raise ReferenceNotFound(field, "order_delivery_line", a.order_delivery_line_id)
+    for id, target in targets.items():
+        _check_same_project(f"订单批次明细 {id}", target.project_id, order.project_id)
+
+    for i, line in enumerate(lines, 1):
+        for a in line.allocations:
+            product_id = targets[a.order_delivery_line_id].product_id
+            if product_id != line.product_id:
+                raise violation(
+                    "production_product_mismatch",
+                    f"第 {i} 行生产明细的产品为 {line.product_id}，"
+                    f"订单批次明细 {a.order_delivery_line_id} 的产品为 {product_id}",
+                )
+    for i, line in enumerate(lines, 1):
+        allocated = sum((a.quantity for a in line.allocations), Decimal(0))
+        if allocated != line.quantity:
+            raise violation(
+                "production_allocation_mismatch",
+                f"第 {i} 行生产明细的数量为 {line.quantity:.3f}，"
+                f"分配之和 {allocated:.3f}，两者必须相等",
+            )
+
+
+def _check_line_ids(current: ProductionOrderDetail, data: ProductionOrderUpdate) -> None:
+    """修改时带 id 的明细必须是这张生产订单的，且不重复。"""
+    known = {line.id for line in current.lines}
+    for i, line in enumerate(data.lines):
+        if line.id is not None and line.id not in known:
+            raise ReferenceNotFound(("lines", i, "id"), "production_line", line.id)
+    ids = (line.id for line in data.lines if line.id is not None)
+    _check_no_repeats("生产明细 id", ids, "pk_production_line")
+
+
+def _write_lines(
+    s: Session, production_order_id: int, data: ProductionOrderCreate | ProductionOrderUpdate
+) -> None:
+    lines = _sync_children(
+        s,
+        m.ProductionLine,
+        m.ProductionLine.production_order_id,
+        production_order_id,
+        "id",
+        [line.model_dump(exclude={"allocations"}) for line in data.lines],
+    )
+    _flush(s)  # 取得新明细的 id
+    for obj, line in zip(lines, data.lines, strict=True):
+        _sync_children(
+            s,
+            m.ProductionAllocation,
+            m.ProductionAllocation.production_line_id,
+            obj.id,
+            "order_delivery_line_id",
+            [a.model_dump() for a in line.allocations],
+        )
+
+
+def create_production_order(
+    s: Session, data: ProductionOrderCreate, *, today: date
+) -> ProductionOrderDetail:
+    _check_production_order(s, data, today)
+    order = m.ProductionOrder(**data.model_dump(exclude={"lines"}))
+    s.add(order)
+    _flush(s)
+    order_id = order.id
+    _write_lines(s, order_id, data)
+    _finish(s)
+    return get_production_order(s, order_id)
+
+
+def update_production_order(
+    s: Session, id: int, data: ProductionOrderUpdate, *, today: date
+) -> ProductionOrderDetail:
+    current = get_production_order(s, id)
+    if "lines" in data.model_fields_set:
+        _check_line_ids(current, data)
+    _check_production_order(s, _merged(current, data), today)
+    changes = _changes(data)
+    changes.pop("lines", None)
+    _apply(get_existing(s, m.ProductionOrder, id), changes)
+    if "lines" in data.model_fields_set:
+        _write_lines(s, id, data)
+    _finish(s)
+    return get_production_order(s, id)
+
+
+def delete_production_order(s: Session, id: int) -> None:
+    _delete(s, m.ProductionOrder, id)
