@@ -1,6 +1,6 @@
 """业务台账服务层的输入输出模型（Pydantic）。HTTP 接口与以后的 Agent 工具都用这些模型。
 
-约定（docs/changes/v1.3.md "接口模型"）：
+约定（docs/archive/changes/v1.3.md "接口模型"）：
 - 字段名、类型与精度与数据库一致；金额、单价、数量用 Decimal，JSON 中输出为字符串。
 - 写入模型 `extra="forbid"`：未知字段是错误，不静默忽略。
 - 修改模型（XxxUpdate）按 JSON Merge Patch：没传的字段不变，传 null 的清空。
