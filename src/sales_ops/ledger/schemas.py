@@ -248,6 +248,45 @@ class DeliveryEventOut(OutModel):
     note: str | None
 
 
+# ---------- 事实：出运 ----------
+
+
+class ShipmentBatchIn(InModel):
+    order_delivery_id: int
+    required_delivery_date: date | None = None
+    est_delivered_on: date | None = Field(None, description="预计送达日，仅 D 组术语")
+    delivered_on: date | None = Field(None, description="实际送达日，仅 D 组术语")
+
+
+class ShipmentCreate(InModel):
+    project_id: int
+    shipment_no: Text
+    requested_on: date | None = None
+    etd: date | None = None
+    eta: date | None = None
+    bl_no: str | None = None
+    shipped_on: date | None = None
+    arrived_on: date | None = None
+    customs_cleared_on: date | None = Field(None, description="清关日，仅出运含 DDP 批次时")
+    batches: list[ShipmentBatchIn]
+
+
+class ShipmentUpdate(FactUpdate):
+    OWNERSHIP = ("project_id",)
+
+    shipment_no: Text = None
+    requested_on: date | None = None
+    etd: date | None = None
+    eta: date | None = None
+    bl_no: str | None = None
+    shipped_on: date | None = None
+    arrived_on: date | None = None
+    customs_cleared_on: date | None = Field(None, description="清关日，仅出运含 DDP 批次时")
+    batches: list[ShipmentBatchIn] = Field(
+        None, description="传了就整体替换：要列出全部批次，每批写全字段，没写的字段清空"
+    )
+
+
 # ---------- 读模型：合同详情、订单详情、项目全貌 ----------
 # 子记录嵌套在所属的对象下，不重复；嵌套行不再列出指向父行的外键。
 

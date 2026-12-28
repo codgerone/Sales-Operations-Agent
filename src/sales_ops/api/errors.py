@@ -152,6 +152,21 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
         "付款节点累计分到的金额超过应收金额",
         "付款节点 4 应收 9600.00，其他到账已分 5000.00，这笔再分 5000.00 就超过应收",
     ),
+    "cross_project_batch": _rule(
+        "cross_project_batch",
+        "出运或生产订单含有别的项目的批次",
+        "订单批次 3 属于项目 2，不是 1",
+    ),
+    "delivery_date_not_d_group": _rule(
+        "delivery_date_not_d_group",
+        "非 D 组术语（DAP、DPU、DDP）的批次填了预计或实际送达日",
+        "订单批次 3 的贸易术语为 FOB，只有 D 组（DAP、DPU、DDP）才填写送达日",
+    ),
+    "customs_date_not_ddp": _rule(
+        "customs_date_not_ddp",
+        "出运中没有 DDP 批次，却填了清关日",
+        "出运中没有 DDP 的批次，不填写清关日",
+    ),
     "delivery_steps_out_of_order": _rule(
         "delivery_steps_out_of_order",
         "一批货的交付环节日期先后颠倒：交出、到港、清关、送达、安装完成、上线投运、验收",

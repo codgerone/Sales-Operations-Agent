@@ -35,6 +35,7 @@ from sales_ops.ledger.queries import (
     get_existing,
     get_payment_request,
     get_receipt,
+    get_shipment,
 )
 from sales_ops.ledger.schemas import (
     CustomerCreate,
@@ -55,7 +56,11 @@ from sales_ops.ledger.schemas import (
     ReceiptCreate,
     ReceiptDetail,
     ReceiptUpdate,
+    ShipmentCreate,
+    ShipmentDetail,
+    ShipmentUpdate,
 )
+from sales_ops.ledger.vocab import D_GROUP, Incoterm
 
 # ---------- 通用 ----------
 
@@ -148,6 +153,12 @@ def _check_actual_dates(today: date, dates: Iterable[tuple[str, date | None]]) -
     for label, value in dates:
         if value is not None and value > today:
             raise violation("actual_date_in_future", f"{label} {value} 晚于今天 {today}")
+
+
+def _check_same_project(what: str, project_id: int, expected: int) -> None:
+    """出运与生产订单只含本项目的批次（规则 2.4）。"""
+    if project_id != expected:
+        raise violation("cross_project_batch", f"{what} 属于项目 {project_id}，不是 {expected}")
 
 
 # 一批货的交付环节，按先后顺序（规则 8.11）。前三个取自出运，送达取自出运批次，后三个是交付事件。
@@ -446,3 +457,97 @@ def update_delivery_event(
 
 def delete_delivery_event(s: Session, id: int) -> None:
     _delete(s, m.DeliveryEvent, id)
+
+
+# ---------- 出运与批次（规则 2.4、8.8、8.11） ----------
+
+
+def _check_shipment(s: Session, shipment: ShipmentCreate | ShipmentDetail, today: date) -> None:
+    batches = shipment.batches
+    _check_children(batches, "出运的批次")
+    _check_no_repeats(
+        "order_delivery_id",
+        (b.order_delivery_id for b in batches),
+        "uq_shipment_batch_order_delivery_id",
+    )
+    _check_actual_dates(
+        today,
+        [
+            ("提出出运要求日", shipment.requested_on),
+            ("交出日", shipment.shipped_on),
+            ("到港日", shipment.arrived_on),
+            ("清关日", shipment.customs_cleared_on),
+            *((f"订单批次 {b.order_delivery_id} 的送达日", b.delivered_on) for b in batches),
+        ],
+    )
+    _require(s, m.Project, shipment.project_id, ("project_id",))
+
+    ids = [b.order_delivery_id for b in batches]
+    orders = {
+        row.id: row
+        for row in s.execute(
+            select(m.OrderDelivery.id, m.CustomerOrder.project_id, m.CustomerOrder.incoterm)
+            .join(m.CustomerOrder, m.CustomerOrder.id == m.OrderDelivery.order_id)
+            .where(m.OrderDelivery.id.in_(ids))
+        )
+    }
+    for i, id in enumerate(ids):
+        if id not in orders:
+            raise ReferenceNotFound(("batches", i, "order_delivery_id"), "order_delivery", id)
+    for id in ids:
+        _check_same_project(f"订单批次 {id}", orders[id].project_id, shipment.project_id)
+
+    for b in batches:
+        incoterm = orders[b.order_delivery_id].incoterm
+        if (b.est_delivered_on or b.delivered_on) and incoterm not in D_GROUP:
+            raise violation(
+                "delivery_date_not_d_group",
+                f"订单批次 {b.order_delivery_id} 的贸易术语为 {incoterm or '空'}，"
+                "只有 D 组（DAP、DPU、DDP）才填写送达日",
+            )
+    if shipment.customs_cleared_on and Incoterm.DDP not in {o.incoterm for o in orders.values()}:
+        raise violation("customs_date_not_ddp", "出运中没有 DDP 的批次，不填写清关日")
+
+    events: dict[int, dict[str, date]] = {id: {} for id in ids}
+    for e in s.scalars(select(m.DeliveryEvent).where(m.DeliveryEvent.order_delivery_id.in_(ids))):
+        events[e.order_delivery_id][e.event_type] = e.occurred_on
+    for b in batches:
+        steps = _shipment_steps(shipment, b) | events[b.order_delivery_id]
+        _check_delivery_steps(b.order_delivery_id, steps)
+
+
+def _write_batches(s: Session, shipment_id: int, data: ShipmentCreate | ShipmentUpdate) -> None:
+    _sync_children(
+        s,
+        m.ShipmentBatch,
+        m.ShipmentBatch.shipment_id,
+        shipment_id,
+        "order_delivery_id",
+        [b.model_dump() for b in data.batches],
+    )
+
+
+def create_shipment(s: Session, data: ShipmentCreate, *, today: date) -> ShipmentDetail:
+    _check_shipment(s, data, today)
+    shipment = m.Shipment(**data.model_dump(exclude={"batches"}))
+    s.add(shipment)
+    _flush(s)
+    shipment_id = shipment.id
+    _write_batches(s, shipment_id, data)
+    _finish(s)
+    return get_shipment(s, shipment_id)
+
+
+def update_shipment(s: Session, id: int, data: ShipmentUpdate, *, today: date) -> ShipmentDetail:
+    _check_shipment(s, _merged(get_shipment(s, id), data), today)
+    changes = _changes(data)
+    changes.pop("batches", None)
+    _apply(get_existing(s, m.Shipment, id), changes)
+    if "batches" in data.model_fields_set:
+        _write_batches(s, id, data)
+    _finish(s)
+    return get_shipment(s, id)
+
+
+def delete_shipment(s: Session, id: int) -> None:
+    _delete(s, m.Shipment, id)

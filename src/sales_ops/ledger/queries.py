@@ -322,6 +322,10 @@ def get_order(s: Session, id: int) -> OrderDetail:
     return _order_details(s, [get_existing(s, m.CustomerOrder, id)])[0]
 
 
+def get_shipment(s: Session, id: int) -> ShipmentDetail:
+    return _shipment_details(s, [get_existing(s, m.Shipment, id)])[0]
+
+
 def get_payment_request(s: Session, id: int) -> PaymentRequestOut:
     return PaymentRequestOut.model_validate(get_existing(s, m.PaymentRequest, id))
 

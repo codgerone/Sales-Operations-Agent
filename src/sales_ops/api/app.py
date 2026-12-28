@@ -19,6 +19,7 @@ from sales_ops.api.routes import (
     products,
     projects,
     receipts,
+    shipments,
 )
 from sales_ops.config import Settings
 from sales_ops.db import create_engine_from, make_session_factory
@@ -47,6 +48,7 @@ def create_app(settings: Settings) -> FastAPI:
     for module in (
         projects,
         documents,
+        shipments,
         delivery_events,
         payment_requests,
         receipts,

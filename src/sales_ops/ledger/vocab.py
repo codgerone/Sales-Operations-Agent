@@ -25,6 +25,10 @@ class Incoterm(StrEnum):
     DDP = "DDP"
 
 
+# D 组术语：在指定目的地交付，按批记录送达日（规则 8.8）
+D_GROUP = frozenset({Incoterm.DAP, Incoterm.DPU, Incoterm.DDP})
+
+
 class ProductType(StrEnum):
     """产品类型（规则 8.1）。"""
 
