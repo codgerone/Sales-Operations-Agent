@@ -23,6 +23,7 @@ WRITE_ERRORS = (
     "production_allocation_mismatch",
     "duplicate",
     "constraint_violation",
+    "busy",
 )
 
 
@@ -68,7 +69,7 @@ def update_production_order(
     "/{id}",
     status_code=204,
     summary="删除生产订单，明细与分配一起删除",
-    responses=problem_responses("not_found", "version_conflict", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error", "busy"),
 )
 def delete_production_order(id: int, s: SessionDep, version: VersionDep = None) -> None:
     services.delete_production_order(s, id, expected_version=version)

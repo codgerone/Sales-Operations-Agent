@@ -22,6 +22,7 @@ WRITE_ERRORS = (
     "node_over_received",
     "duplicate",
     "constraint_violation",
+    "busy",
 )
 
 
@@ -71,7 +72,7 @@ def update_receipt(
     "/{id}",
     status_code=204,
     summary="删除到账，分配一起删除",
-    responses=problem_responses("not_found", "version_conflict", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error", "busy"),
 )
 def delete_receipt(id: int, s: SessionDep, version: VersionDep = None) -> None:
     services.delete_receipt(s, id, expected_version=version)

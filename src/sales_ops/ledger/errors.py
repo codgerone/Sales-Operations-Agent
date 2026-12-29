@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 # 表的中文名：错误消息中指明"被谁引用"。
 TABLE_LABELS = {
@@ -163,6 +163,27 @@ class ConstraintViolation(ConstraintError):
     """CHECK、非空、写入时的外键：说明上层校验漏了一种情况，应补测试。"""
 
     code = "constraint_violation"
+
+
+class Busy(LedgerError):
+    """等别的事务释放锁超时，或与别的事务死锁：没有写入任何改动，稍后重试即可。
+
+    加锁顺序统一（services 开头的约定），死锁不应出现；出现说明有代码没按约定加锁。
+    """
+
+    code = "busy"
+
+
+BUSY_MESSAGES = {
+    "55P03": "记录正被另一个操作占用，等待超时；请稍后重试",
+    "40P01": "与另一个操作互相等待（死锁），已取消；请稍后重试",
+}
+
+
+def from_operational_error(exc: OperationalError) -> Busy | None:
+    """等锁超时与死锁转换成 Busy；其余（如连接断开）返回 None，由调用方原样抛出。"""
+    message = BUSY_MESSAGES.get(getattr(exc.orig, "sqlstate", None))
+    return Busy(message) if message else None
 
 
 def from_integrity_error(exc: IntegrityError, *, deleting: bool) -> ConstraintError:

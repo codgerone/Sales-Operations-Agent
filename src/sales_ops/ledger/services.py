@@ -10,10 +10,14 @@
   现有记录合并输入（_merged）。新建与修改因此共用同一份检查；被拒绝时会话里没有任何改动。
 - 修改与删除先锁根（_open），再核对版本号；expected_version 不设默认值，传 None 表示有意不核对
   （规则 9.4）。修改经 _Edit.flush 写入：有实际改动时根的版本号加 1，只改了子记录也算。
+- 跨聚合的规则（7.13、8.11、8.13）在检查之前先锁闸门（_lock_gates）：几个聚合共同指向的那一行。
+  加锁只用 _lock_root 与 _lock_gates，顺序为先根、再闸门，同一种闸门按 id 从小到大。
+  新增会影响这几条规则的写入时，也要先锁对应的闸门。
 - 一次违反多条规则时返回第一条：先查输入自身（至少一条子记录、重复、实际日期），再查与别的记录的关系。
 """
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -22,7 +26,7 @@ from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from sales_ops.ledger import models as m
@@ -33,6 +37,7 @@ from sales_ops.ledger.errors import (
     ReferenceNotFound,
     VersionConflict,
     from_integrity_error,
+    from_operational_error,
     violation,
 )
 from sales_ops.ledger.queries import (
@@ -76,11 +81,23 @@ from sales_ops.ledger.vocab import D_GROUP, Incoterm
 # ---------- 通用 ----------
 
 
-def _flush(s: Session, *, deleting: bool = False) -> None:
+@contextmanager
+def _database_errors(*, deleting: bool = False) -> Iterator[None]:
+    """数据库的约束错误、等锁超时与死锁转换成业务错误。"""
     try:
-        s.flush()
+        yield
     except IntegrityError as exc:
         raise from_integrity_error(exc, deleting=deleting) from exc
+    except OperationalError as exc:
+        busy = from_operational_error(exc)
+        if busy is None:
+            raise
+        raise busy from exc
+
+
+def _flush(s: Session, *, deleting: bool = False) -> None:
+    with _database_errors(deleting=deleting):
+        s.flush()
 
 
 def _require(s: Session, model: type, key: Any, field: Sequence[str | int]) -> Any:
@@ -101,7 +118,11 @@ def _apply(obj: Any, changes: dict[str, Any]) -> None:
         setattr(obj, field, value)
 
 
-# ---------- 修改与删除：锁根、版本号 ----------
+# ---------- 锁与版本号 ----------
+
+LOCK = {"key_share": True}  # FOR NO KEY UPDATE
+# 锁住闸门之后读别的聚合：会话中已有的对象可能是锁住之前读的，用查到的值覆盖。
+FRESH = {"populate_existing": True}
 
 
 def _lock_root(s: Session, model: type, id: int) -> Any:
@@ -112,10 +133,22 @@ def _lock_root(s: Session, model: type, id: int) -> Any:
     """
     _flush(s)
     s.expire_all()
-    root = s.get(model, id, populate_existing=True, with_for_update={"key_share": True})
+    with _database_errors():
+        root = s.get(model, id, populate_existing=True, with_for_update=LOCK)
     if root is None:
         raise NotFound(model.__tablename__, id)
     return root
+
+
+def _lock_gates(s: Session, model: type, ids: Iterable[int]) -> None:
+    """锁住闸门：受同一条规则约束的写入都先锁这些行，因此一个一个地检查和写入。
+
+    必须在规则检查的查询之前调用；读已提交下，拿到锁之后的查询看得到前一个事务的结果。
+    不存在的 id 锁不到任何行，由随后的检查报错。
+    """
+    stmt = select(model.id).where(model.id.in_(set(ids))).order_by(model.id).with_for_update(**LOCK)
+    with _database_errors():
+        s.execute(stmt).all()
 
 
 @dataclass(frozen=True)
@@ -416,7 +449,13 @@ def _write_allocations(s: Session, receipt_id: int, data: ReceiptCreate | Receip
     )
 
 
+def _lock_nodes(s: Session, receipt: ReceiptCreate | ReceiptDetail) -> None:
+    """规则 7.13 的闸门：修改后分到的付款节点。"""
+    _lock_gates(s, m.OrderPaymentNode, (a.order_payment_node_id for a in receipt.allocations))
+
+
 def create_receipt(s: Session, data: ReceiptCreate, *, today: date) -> ReceiptDetail:
+    _lock_nodes(s, data)
     _check_receipt(s, data, today)
     receipt = m.PaymentReceipt(**data.model_dump(exclude={"allocations"}))
     s.add(receipt)
@@ -431,7 +470,9 @@ def update_receipt(
     s: Session, id: int, data: ReceiptUpdate, *, today: date, expected_version: int | None
 ) -> ReceiptDetail:
     edit = _open(s, m.PaymentReceipt, id, expected_version, get_receipt)
-    _check_receipt(s, _merged(get_receipt(s, id), data), today, receipt_id=id)
+    merged = _merged(get_receipt(s, id), data)
+    _lock_nodes(s, merged)
+    _check_receipt(s, merged, today, receipt_id=id)
     changes = _changes(data)
     changes.pop("allocations", None)
     _apply(edit.root, changes)
@@ -488,7 +529,9 @@ def _check_delivery_event(
 
     others = {
         e.event_type: e
-        for e in s.scalars(select(m.DeliveryEvent).filter_by(order_delivery_id=batch_id))
+        for e in s.scalars(
+            select(m.DeliveryEvent).filter_by(order_delivery_id=batch_id), execution_options=FRESH
+        )
         if e.id != event_id
     }
     if event.event_type in others:
@@ -501,7 +544,8 @@ def _check_delivery_event(
     shipped = s.execute(
         select(m.Shipment, m.ShipmentBatch)
         .join(m.ShipmentBatch, m.ShipmentBatch.shipment_id == m.Shipment.id)
-        .where(m.ShipmentBatch.order_delivery_id == batch_id)
+        .where(m.ShipmentBatch.order_delivery_id == batch_id),
+        execution_options=FRESH,
     ).one_or_none()
     if shipped is not None:
         steps |= _shipment_steps(*shipped)
@@ -511,6 +555,7 @@ def _check_delivery_event(
 def create_delivery_event(
     s: Session, data: DeliveryEventCreate, *, today: date
 ) -> DeliveryEventOut:
+    _lock_gates(s, m.OrderDelivery, [data.order_delivery_id])  # 规则 8.11
     _check_delivery_event(s, data, today)
     event = m.DeliveryEvent(**data.model_dump())
     s.add(event)
@@ -522,7 +567,9 @@ def update_delivery_event(
     s: Session, id: int, data: DeliveryEventUpdate, *, today: date, expected_version: int | None
 ) -> DeliveryEventOut:
     edit = _open(s, m.DeliveryEvent, id, expected_version, get_delivery_event)
-    _check_delivery_event(s, _merged(get_delivery_event(s, id), data), today, event_id=id)
+    merged = _merged(get_delivery_event(s, id), data)
+    _lock_gates(s, m.OrderDelivery, [merged.order_delivery_id])  # 规则 8.11
+    _check_delivery_event(s, merged, today, event_id=id)
     _apply(edit.root, _changes(data))
     edit.flush()
     return DeliveryEventOut.model_validate(edit.root)
@@ -582,7 +629,8 @@ def _check_shipment(s: Session, shipment: ShipmentCreate | ShipmentDetail, today
         raise violation("customs_date_not_ddp", "出运中没有 DDP 的批次，不填写清关日")
 
     events: dict[int, dict[str, date]] = {id: {} for id in ids}
-    for e in s.scalars(select(m.DeliveryEvent).where(m.DeliveryEvent.order_delivery_id.in_(ids))):
+    stmt = select(m.DeliveryEvent).where(m.DeliveryEvent.order_delivery_id.in_(ids))
+    for e in s.scalars(stmt, execution_options=FRESH):
         events[e.order_delivery_id][e.event_type] = e.occurred_on
     for b in batches:
         steps = _shipment_steps(shipment, b) | events[b.order_delivery_id]
@@ -600,7 +648,13 @@ def _write_batches(s: Session, shipment_id: int, data: ShipmentCreate | Shipment
     )
 
 
+def _lock_batches(s: Session, shipment: ShipmentCreate | ShipmentDetail) -> None:
+    """规则 8.11 的闸门：修改后的各批。移出的批次只会少几个日期，不会违反先后，不用锁。"""
+    _lock_gates(s, m.OrderDelivery, (b.order_delivery_id for b in shipment.batches))
+
+
 def create_shipment(s: Session, data: ShipmentCreate, *, today: date) -> ShipmentDetail:
+    _lock_batches(s, data)
     _check_shipment(s, data, today)
     shipment = m.Shipment(**data.model_dump(exclude={"batches"}))
     s.add(shipment)
@@ -615,7 +669,9 @@ def update_shipment(
     s: Session, id: int, data: ShipmentUpdate, *, today: date, expected_version: int | None
 ) -> ShipmentDetail:
     edit = _open(s, m.Shipment, id, expected_version, get_shipment)
-    _check_shipment(s, _merged(get_shipment(s, id), data), today)
+    merged = _merged(get_shipment(s, id), data)
+    _lock_batches(s, merged)
+    _check_shipment(s, merged, today)
     changes = _changes(data)
     changes.pop("batches", None)
     _apply(edit.root, changes)

@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from sales_ops import cli
 from sales_ops.api.deps import SessionDep, get_today
@@ -55,6 +56,10 @@ def probe(app, session):
     @app.get("/_probe/crash")
     def crash() -> None:
         raise RuntimeError("SELECT secret FROM internal")
+
+    @app.get("/_probe/disconnected")
+    def disconnected() -> None:
+        raise OperationalError("SELECT secret", {}, Exception("server closed the connection"))
 
     return app
 
@@ -152,7 +157,10 @@ def test_unknown_path_and_method(client):
 def test_unexpected_error_is_500_without_details(probe):
     with TestClient(probe, raise_server_exceptions=False) as c:
         body = _problem(c.get("/_probe/crash"), 500, "internal_error")
-    assert "secret" not in str(body)
+        assert "secret" not in str(body)
+        # 不是等锁超时、死锁的数据库故障：不能说成"稍后重试"的 busy
+        body = _problem(c.get("/_probe/disconnected"), 500, "internal_error")
+        assert "secret" not in str(body)
 
 
 def test_api_docs_page(client):
@@ -227,7 +235,7 @@ def test_docs_describe_errors_as_problem_json(client):
 def test_docs_list_possible_error_codes(client):
     operations = client.get("/openapi.json").json()["paths"]["/customers/{id}"]
     responses = operations["delete"]["responses"]
-    assert set(responses) == {"204", "404", "409", "422"}
+    assert set(responses) == {"204", "404", "409", "422", "503"}
     assert "`still_referenced`" in responses["409"]["description"]
     assert "`reference_not_found`" in operations["patch"]["responses"]["422"]["description"]
 

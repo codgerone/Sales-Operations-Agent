@@ -16,6 +16,7 @@ WRITE_ERRORS = (
     "delivery_steps_out_of_order",
     "duplicate",
     "constraint_violation",
+    "busy",
 )
 
 
@@ -58,7 +59,7 @@ def update_delivery_event(
     "/{id}",
     status_code=204,
     summary="删除交付事件",
-    responses=problem_responses("not_found", "version_conflict", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error", "busy"),
 )
 def delete_delivery_event(id: int, s: SessionDep, version: VersionDep = None) -> None:
     services.delete_delivery_event(s, id, expected_version=version)

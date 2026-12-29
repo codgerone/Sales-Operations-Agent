@@ -14,6 +14,7 @@ WRITE_ERRORS = (
     "actual_date_in_future",
     "reference_not_found",
     "constraint_violation",
+    "busy",
 )
 
 
@@ -54,7 +55,7 @@ def update_payment_request(
     "/{id}",
     status_code=204,
     summary="删除请款",
-    responses=problem_responses("not_found", "version_conflict", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error", "busy"),
 )
 def delete_payment_request(id: int, s: SessionDep, version: VersionDep = None) -> None:
     services.delete_payment_request(s, id, expected_version=version)

@@ -31,6 +31,8 @@ class Base(DeclarativeBase):
 
 
 CONNECT_TIMEOUT_SECONDS = 5
+# 等别的事务释放锁的上限：超过就报错（55P03），不无限等待。
+LOCK_TIMEOUT_SECONDS = 5
 
 
 def create_engine_from(url: str) -> Engine:
@@ -38,7 +40,10 @@ def create_engine_from(url: str) -> Engine:
     return create_engine(
         url,
         pool_pre_ping=True,
-        connect_args={"connect_timeout": CONNECT_TIMEOUT_SECONDS},
+        connect_args={
+            "connect_timeout": CONNECT_TIMEOUT_SECONDS,
+            "options": f"-c lock_timeout={LOCK_TIMEOUT_SECONDS}s",
+        },
     )
 
 

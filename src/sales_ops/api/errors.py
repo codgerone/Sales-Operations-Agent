@@ -15,11 +15,13 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sales_ops.ledger.errors import (
+    BUSY_MESSAGES,
     RULES,
+    Busy,
     ConstraintError,
     ConstraintViolation,
     Duplicate,
@@ -30,6 +32,7 @@ from sales_ops.ledger.errors import (
     StillReferenced,
     VersionConflict,
     from_integrity_error,
+    from_operational_error,
 )
 
 logger = logging.getLogger("sales_ops.api")
@@ -44,7 +47,10 @@ STATUS = {
     StillReferenced: 409,
     VersionConflict: 409,
     ConstraintViolation: 422,
+    Busy: 503,
 }
+
+RETRY_AFTER_SECONDS = 1  # 503 busy 的 Retry-After
 
 
 # Python 3.11 的 HTTPStatus 仍用旧短语；RFC 9110 改名为 Unprocessable Content。
@@ -138,6 +144,11 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
                 "tax_id": None,
             },
         },
+    ),
+    "busy": (
+        503,
+        "记录正被另一个操作占用，等待超时；没有写入任何改动，稍后重试（`Retry-After`）",
+        {"detail": BUSY_MESSAGES["55P03"]},
     ),
     # ---------- 违反业务规则：`rule` 为规则编号（ledger/errors.py 的 RULES） ----------
     "children_required": _rule("children_required", "子记录至少要有一条", "到账的分配至少要有一条"),
@@ -259,6 +270,10 @@ def ledger_error_response(exc: LedgerError) -> JSONResponse:
     status = STATUS.get(type(exc), 422)
     if isinstance(exc, RuleViolation):
         return problem(status, exc.code, exc.detail, rule=exc.rule)
+    if isinstance(exc, Busy):
+        response = problem(status, exc.code, exc.detail)
+        response.headers["Retry-After"] = str(RETRY_AFTER_SECONDS)
+        return response
     if isinstance(exc, VersionConflict):
         current = exc.current.model_dump(mode="json")
         return problem(status, exc.code, exc.detail, rule=exc.rule, current=current)
@@ -287,6 +302,15 @@ def _integrity_error(request: Request, exc: IntegrityError) -> JSONResponse:
     return ledger_error_response(error)
 
 
+def _operational_error(request: Request, exc: OperationalError) -> JSONResponse:
+    """兜底：服务层没有转换的等锁超时与死锁。其余（如连接断开）原样抛出，按 500 处理。"""
+    error = from_operational_error(exc)
+    if error is None:
+        raise exc
+    logger.warning("请求 %s %s：%s", request.method, request.url.path, error.detail)
+    return ledger_error_response(error)
+
+
 def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     """框架自己的错误：路径不存在、方法不允许。"""
     codes = {404: "not_found", 405: "method_not_allowed"}
@@ -304,5 +328,6 @@ def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(LedgerError, _ledger_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(IntegrityError, _integrity_error)
+    app.add_exception_handler(OperationalError, _operational_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _internal_error)

@@ -40,7 +40,7 @@ def get_project(id: int, s: SessionDep) -> ProjectDetail:
     "",
     status_code=201,
     summary="新建项目",
-    responses=problem_responses("validation_error", "duplicate", "constraint_violation"),
+    responses=problem_responses("validation_error", "duplicate", "constraint_violation", "busy"),
 )
 def create_project(data: ProjectCreate, s: SessionDep) -> ProjectOut:
     out = services.create_project(s, data)
@@ -52,7 +52,12 @@ def create_project(data: ProjectCreate, s: SessionDep) -> ProjectOut:
     "/{id}",
     summary="修改项目（含待补文件 awaiting）",
     responses=problem_responses(
-        "not_found", "version_conflict", "validation_error", "duplicate", "constraint_violation"
+        "not_found",
+        "version_conflict",
+        "validation_error",
+        "duplicate",
+        "constraint_violation",
+        "busy",
     ),
 )
 def update_project(
@@ -68,7 +73,7 @@ def update_project(
     status_code=204,
     summary="删除项目（仍有合同、订单或事实时拒绝）",
     responses=problem_responses(
-        "not_found", "version_conflict", "still_referenced", "validation_error"
+        "not_found", "version_conflict", "still_referenced", "validation_error", "busy"
     ),
 )
 def delete_project(id: int, s: SessionDep, version: VersionDep = None) -> None:

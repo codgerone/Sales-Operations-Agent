@@ -33,7 +33,9 @@ def get_customer(id: int, s: SessionDep) -> CustomerOut:
     "",
     status_code=201,
     summary="新建客户",
-    responses=problem_responses("validation_error", "reference_not_found", "constraint_violation"),
+    responses=problem_responses(
+        "validation_error", "reference_not_found", "constraint_violation", "busy"
+    ),
 )
 def create_customer(data: CustomerCreate, s: SessionDep) -> CustomerOut:
     out = services.create_customer(s, data)
@@ -50,6 +52,7 @@ def create_customer(data: CustomerCreate, s: SessionDep) -> CustomerOut:
         "validation_error",
         "reference_not_found",
         "constraint_violation",
+        "busy",
     ),
 )
 def update_customer(
@@ -65,7 +68,7 @@ def update_customer(
     status_code=204,
     summary="删除客户（仍被合同、订单或到账引用时拒绝）",
     responses=problem_responses(
-        "not_found", "version_conflict", "still_referenced", "validation_error"
+        "not_found", "version_conflict", "still_referenced", "validation_error", "busy"
     ),
 )
 def delete_customer(id: int, s: SessionDep, version: VersionDep = None) -> None:

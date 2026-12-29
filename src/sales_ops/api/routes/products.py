@@ -36,7 +36,7 @@ def get_product(id: int, s: SessionDep) -> ProductOut:
     "",
     status_code=201,
     summary="新建产品",
-    responses=problem_responses("validation_error", "duplicate", "constraint_violation"),
+    responses=problem_responses("validation_error", "duplicate", "constraint_violation", "busy"),
 )
 def create_product(data: ProductCreate, s: SessionDep) -> ProductOut:
     out = services.create_product(s, data)
@@ -48,7 +48,12 @@ def create_product(data: ProductCreate, s: SessionDep) -> ProductOut:
     "/{id}",
     summary="修改产品",
     responses=problem_responses(
-        "not_found", "version_conflict", "validation_error", "duplicate", "constraint_violation"
+        "not_found",
+        "version_conflict",
+        "validation_error",
+        "duplicate",
+        "constraint_violation",
+        "busy",
     ),
 )
 def update_product(
@@ -64,7 +69,7 @@ def update_product(
     status_code=204,
     summary="删除产品（仍被明细引用时拒绝）",
     responses=problem_responses(
-        "not_found", "version_conflict", "still_referenced", "validation_error"
+        "not_found", "version_conflict", "still_referenced", "validation_error", "busy"
     ),
 )
 def delete_product(id: int, s: SessionDep, version: VersionDep = None) -> None:
