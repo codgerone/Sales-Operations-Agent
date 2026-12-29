@@ -23,6 +23,7 @@ from sales_ops.api.app import create_app
 from sales_ops.api.deps import get_session, get_today
 from sales_ops.config import TEST_DATABASE_SUFFIX, Settings, mask_url, resolve_test_database_url
 from sales_ops.db import CONNECT_TIMEOUT_SECONDS, alembic_config, create_engine_from
+from sales_ops.ledger.audit import clear_audit, skip_audit
 
 MIGRATIONS_DATABASE_SUFFIX = "_migrations_test"
 CONCURRENCY_DATABASE_SUFFIX = "_concurrency_test"
@@ -120,10 +121,14 @@ def engine(test_database_url: str):
 
 @pytest.fixture
 def session(engine: Engine):
-    """一个测试一个 Session；被测代码里的 commit 只释放保存点，测试结束时外层事务回滚。"""
+    """一个测试一个 Session；被测代码里的 commit 只释放保存点，测试结束时外层事务回滚。
+
+    默认不审计：测试造数不经过入口。API 测试中每个请求开始时清掉这个标记。
+    """
     with engine.connect() as connection:
         outer = connection.begin()
         s = Session(bind=connection, join_transaction_mode="create_savepoint")
+        skip_audit(s)
         try:
             yield s
         finally:
@@ -140,11 +145,14 @@ def app(session: Session, test_database_url: str) -> FastAPI:
         # 测试准备的数据相当于请求之前已提交的数据：先提交（只释放保存点），
         # 这个请求出错时只回滚它自己的改动。
         session.commit()
+        # 与正式环境一样，会话开始时没有审计上下文：写入接口忘了设，请求就会失败。
+        clear_audit(session)
         try:
             yield session
         finally:
             # 与正式环境关闭 Session 一致：没提交的改动回滚，不影响同一测试中之后的请求。
             session.rollback()
+            skip_audit(session)
 
     app.dependency_overrides[get_session] = test_session
     app.dependency_overrides[get_today] = lambda: TODAY

@@ -17,6 +17,7 @@ from sqlalchemy.exc import ArgumentError, OperationalError, ProgrammingError
 from sales_ops.api.app import create_app
 from sales_ops.config import Settings, mask_url
 from sales_ops.db import alembic_config, create_engine_from, make_session_factory
+from sales_ops.ledger.audit import skip_audit
 from sales_ops.ledger.demo import DEMO_PROJECT_CODE, seed_demo
 
 EXIT_OK = 0
@@ -87,6 +88,7 @@ def seed_demo_command() -> int:
     engine = create_engine_from(settings.database_url.get_secret_value())
     try:
         with make_session_factory(engine)() as s, s.begin():
+            skip_audit(s)  # 演示数据不是业务上的写入
             written = seed_demo(s)
     except OperationalError as exc:
         _line("数据库连接", f"失败：{str(exc.orig).strip()}")

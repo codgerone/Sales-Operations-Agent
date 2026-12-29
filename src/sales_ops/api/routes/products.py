@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from sales_ops.api.deps import PageDep, SessionDep, VersionDep
+from sales_ops.api.deps import PageDep, SessionDep, VersionDep, WriteSessionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import Page, ProductCreate, ProductOut, ProductUpdate
@@ -38,7 +38,7 @@ def get_product(id: int, s: SessionDep) -> ProductOut:
     summary="新建产品",
     responses=problem_responses("validation_error", "duplicate", "constraint_violation", "busy"),
 )
-def create_product(data: ProductCreate, s: SessionDep) -> ProductOut:
+def create_product(data: ProductCreate, s: WriteSessionDep) -> ProductOut:
     out = services.create_product(s, data)
     s.commit()
     return out
@@ -57,7 +57,7 @@ def create_product(data: ProductCreate, s: SessionDep) -> ProductOut:
     ),
 )
 def update_product(
-    id: int, data: ProductUpdate, s: SessionDep, version: VersionDep = None
+    id: int, data: ProductUpdate, s: WriteSessionDep, version: VersionDep = None
 ) -> ProductOut:
     out = services.update_product(s, id, data, expected_version=version)
     s.commit()
@@ -72,6 +72,6 @@ def update_product(
         "not_found", "version_conflict", "still_referenced", "validation_error", "busy"
     ),
 )
-def delete_product(id: int, s: SessionDep, version: VersionDep = None) -> None:
+def delete_product(id: int, s: WriteSessionDep, version: VersionDep = None) -> None:
     services.delete_product(s, id, expected_version=version)
     s.commit()

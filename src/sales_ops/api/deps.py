@@ -8,6 +8,9 @@ from typing import Annotated
 from fastapi import Depends, Query, Request
 from sqlalchemy.orm import Session
 
+from sales_ops.ledger.audit import start_audit
+from sales_ops.ledger.vocab import AuditPath
+
 
 def get_session(request: Request) -> Iterator[Session]:
     """一个请求一个 Session。路由函数自己提交；没提交的改动在关闭时回滚。
@@ -24,6 +27,23 @@ def get_today(request: Request) -> date:
 
 
 SessionDep = Annotated[Session, Depends(get_session)]
+
+
+def get_write_session(
+    s: SessionDep,
+    reason: Annotated[
+        str | None, Query(max_length=500, description="为什么这样写入，记进审计；可以不填")
+    ] = None,
+) -> Session:
+    """写入接口的会话：审计记录写明是手工登记，以及填写的原因。
+
+    写入接口误用 SessionDep 时，审计的钩子会报错，请求失败。
+    """
+    start_audit(s, AuditPath.MANUAL, reason)
+    return s
+
+
+WriteSessionDep = Annotated[Session, Depends(get_write_session)]
 TodayDep = Annotated[date, Depends(get_today)]
 
 

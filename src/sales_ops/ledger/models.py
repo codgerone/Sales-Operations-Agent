@@ -22,6 +22,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
+    Index,
     Integer,
     Numeric,
     Text,
@@ -36,6 +37,8 @@ from sales_ops.ledger.vocab import (
     AmountMethod,
     AnchorEvent,
     AppliesTo,
+    AuditAction,
+    AuditPath,
     Awaiting,
     ChangeType,
     DeliveryEventType,
@@ -722,4 +725,45 @@ class ReceiptAllocation(Base):
     receipt_id: Mapped[int] = _fk("payment_receipt.id", CASCADE, index=False)
     order_payment_node_id: Mapped[int] = _fk("order_payment_node.id", RESTRICT)
     amount: Mapped[Decimal] = mapped_column(MONEY)
+    created_at: Mapped[datetime] = _created_at()
+
+
+# ---------- 审计（规则 9.5） ----------
+# 只由 ledger/audit.py 插入，代码中没有修改与删除。ER 图不画：不是业务实体。
+
+
+class AuditOperation(Base):
+    """一次写入（一个事务）。created_at 是事务开始的时刻。"""
+
+    __tablename__ = "audit_operation"
+    __table_args__ = (enum_check("path", AuditPath),)
+
+    id: Mapped[int] = _id()
+    path: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class AuditChange(Base):
+    """一次写入中一条记录的变化；改前、改后是整行。
+
+    table_name 与 row_id 不是外键：记录可能已经删除，历史仍要查得到。
+    """
+
+    __tablename__ = "audit_change"
+    __table_args__ = (
+        enum_check("action", AuditAction),
+        CheckConstraint("(action = 'create') = (before IS NULL)", name="create_without_before"),
+        CheckConstraint("(action = 'delete') = (after IS NULL)", name="delete_without_after"),
+        Index(None, "table_name", "row_id"),
+    )
+
+    id: Mapped[int] = _id()
+    operation_id: Mapped[int] = _fk("audit_operation.id", RESTRICT)
+    table_name: Mapped[str] = mapped_column(Text)
+    row_id: Mapped[int] = mapped_column(BigInteger)
+    action: Mapped[str] = mapped_column(Text)
+    # none_as_null：没有改前（改后）时存 SQL 的 NULL，不是 JSON 的 null
+    before: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    after: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = _created_at()

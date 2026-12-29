@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from sales_ops.api.deps import SessionDep, TodayDep, VersionDep
+from sales_ops.api.deps import SessionDep, TodayDep, VersionDep, WriteSessionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import (
@@ -44,7 +44,7 @@ def get_production_order(id: int, s: SessionDep) -> ProductionOrderDetail:
     responses=problem_responses(*WRITE_ERRORS),
 )
 def create_production_order(
-    data: ProductionOrderCreate, s: SessionDep, today: TodayDep
+    data: ProductionOrderCreate, s: WriteSessionDep, today: TodayDep
 ) -> ProductionOrderDetail:
     out = services.create_production_order(s, data, today=today)
     s.commit()
@@ -59,7 +59,11 @@ def create_production_order(
     ),
 )
 def update_production_order(
-    id: int, data: ProductionOrderUpdate, s: SessionDep, today: TodayDep, version: VersionDep = None
+    id: int,
+    data: ProductionOrderUpdate,
+    s: WriteSessionDep,
+    today: TodayDep,
+    version: VersionDep = None,
 ) -> ProductionOrderDetail:
     out = services.update_production_order(s, id, data, today=today, expected_version=version)
     s.commit()
@@ -72,6 +76,6 @@ def update_production_order(
     summary="删除生产订单，明细与分配一起删除",
     responses=problem_responses("not_found", "version_conflict", "validation_error", "busy"),
 )
-def delete_production_order(id: int, s: SessionDep, version: VersionDep = None) -> None:
+def delete_production_order(id: int, s: WriteSessionDep, version: VersionDep = None) -> None:
     services.delete_production_order(s, id, expected_version=version)
     s.commit()

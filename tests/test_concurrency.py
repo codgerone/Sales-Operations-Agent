@@ -28,6 +28,7 @@ from sales_ops.config import Settings
 from sales_ops.db import create_engine_from
 from sales_ops.ledger import models as m
 from sales_ops.ledger import services
+from sales_ops.ledger.audit import skip_audit
 from sales_ops.ledger.errors import Busy, RuleViolation, VersionConflict
 from sales_ops.ledger.schemas import (
     CustomerUpdate,
@@ -55,7 +56,9 @@ def engine(concurrency_database_url: str) -> Iterator[Engine]:
 
 def _open(engine: Engine) -> Session:
     """一个请求的会话：独立的连接与事务。"""
-    return Session(engine, expire_on_commit=False)
+    s = Session(engine, expire_on_commit=False)
+    skip_audit(s)
+    return s
 
 
 @pytest.fixture

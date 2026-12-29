@@ -13,6 +13,8 @@
 - 跨聚合的规则（7.13、8.11、8.13）在检查之前先锁闸门（_lock_gates）：几个聚合共同指向的那一行。
   加锁只用 _lock_root 与 _lock_gates，顺序为先根、再闸门，同一种闸门按 id 从小到大。
   新增会影响这几条规则的写入时，也要先锁对应的闸门。
+- 审计由 ledger.audit 的钩子记录，服务函数不写审计代码；为了让钩子看得到，子记录逐条删除
+  （_delete_children），不写批量的 update()、delete() 语句。
 - 一次违反多条规则时返回第一条：先查输入自身（至少一条子记录、重复、实际日期），再查与别的记录的关系。
 """
 
@@ -189,9 +191,37 @@ def _delete(
     expected_version: int | None,
     read: Callable[[Session, int], BaseModel],
 ) -> None:
-    """删除一行：子记录随之删除（CASCADE）；仍被别处引用时抛 StillReferenced。"""
-    s.delete(_open(s, model, id, expected_version, read).root)
+    """删除一行与它的子记录；仍被别处引用时抛 StillReferenced。"""
+    root = _open(s, model, id, expected_version, read).root
+    _delete_children(s, [root], lambda: _flush(s))
+    s.delete(root)
     _flush(s, deleting=True)
+
+
+# 聚合内的归属：父 → 子表中指向父的列
+CHILDREN = {
+    m.PaymentReceipt: m.ReceiptAllocation.receipt_id,
+    m.Shipment: m.ShipmentBatch.shipment_id,
+    m.ProductionOrder: m.ProductionLine.production_order_id,
+    m.ProductionLine: m.ProductionAllocation.production_line_id,
+}
+
+
+def _delete_children(s: Session, parents: Sequence[Any], flush: Callable[[], None]) -> None:
+    """逐条删除子记录，从最下一层开始，每层写入一次。
+
+    外键的 CASCADE 也会删掉它们，但审计的钩子看不到数据库的级联。
+    """
+    parent_col = CHILDREN.get(type(parents[0])) if parents else None
+    if parent_col is None:
+        return
+    with s.no_autoflush:
+        stmt = select(parent_col.class_).where(parent_col.in_([p.id for p in parents]))
+        children = list(s.scalars(stmt))
+    _delete_children(s, children, flush)
+    for child in children:
+        s.delete(child)
+    flush()
 
 
 # ---------- 事实：通用 ----------
@@ -203,12 +233,19 @@ def _merged(current: Any, data: BaseModel) -> Any:
 
 
 def _sync_children(
-    s: Session, model: type, parent_col: Any, parent_id: int, key: str, rows: list[dict[str, Any]]
+    s: Session,
+    parent_col: Any,
+    parent_id: int,
+    key: str,
+    rows: list[dict[str, Any]],
+    flush: Callable[[], None],
 ) -> list[Any]:
     """子记录整体替换：按 key 对上的原行原地更新（id 不变），新的插入，没出现的删除。
 
     新建时没有原行，全部插入。rows 中的 key 不重复，由调用方先检查。返回的对象与 rows 顺序一致。
+    flush 只在删除的行还有下一层子记录时用到。
     """
+    model = parent_col.class_
     with s.no_autoflush:
         stmt = select(model).where(parent_col == parent_id)
         existing = {getattr(obj, key): obj for obj in s.scalars(stmt)}
@@ -221,7 +258,9 @@ def _sync_children(
         else:
             _apply(obj, row)
         result.append(obj)
-    for obj in existing.values():
+    removed = list(existing.values())
+    _delete_children(s, removed, flush)
+    for obj in removed:
         s.delete(obj)
     return result
 
@@ -439,14 +478,19 @@ def _check_receipt(
             )
 
 
-def _write_allocations(s: Session, receipt_id: int, data: ReceiptCreate | ReceiptUpdate) -> None:
+def _write_allocations(
+    s: Session,
+    receipt_id: int,
+    data: ReceiptCreate | ReceiptUpdate,
+    flush: Callable[[], None],
+) -> None:
     _sync_children(
         s,
-        m.ReceiptAllocation,
         m.ReceiptAllocation.receipt_id,
         receipt_id,
         "order_payment_node_id",
         [a.model_dump() for a in data.allocations],
+        flush,
     )
 
 
@@ -462,7 +506,7 @@ def create_receipt(s: Session, data: ReceiptCreate, *, today: date) -> ReceiptDe
     s.add(receipt)
     _flush(s)
     receipt_id = receipt.id
-    _write_allocations(s, receipt_id, data)
+    _write_allocations(s, receipt_id, data, lambda: _flush(s))
     _flush(s)
     return _reread(s, receipt_id, get_receipt)
 
@@ -478,7 +522,7 @@ def update_receipt(
     changes.pop("allocations", None)
     _apply(edit.root, changes)
     if "allocations" in data.model_fields_set:
-        _write_allocations(s, id, data)
+        _write_allocations(s, id, data, edit.flush)
     edit.flush()
     return _reread(s, id, get_receipt)
 
@@ -638,14 +682,19 @@ def _check_shipment(s: Session, shipment: ShipmentCreate | ShipmentDetail, today
         _check_delivery_steps(b.order_delivery_id, steps)
 
 
-def _write_batches(s: Session, shipment_id: int, data: ShipmentCreate | ShipmentUpdate) -> None:
+def _write_batches(
+    s: Session,
+    shipment_id: int,
+    data: ShipmentCreate | ShipmentUpdate,
+    flush: Callable[[], None],
+) -> None:
     _sync_children(
         s,
-        m.ShipmentBatch,
         m.ShipmentBatch.shipment_id,
         shipment_id,
         "order_delivery_id",
         [b.model_dump() for b in data.batches],
+        flush,
     )
 
 
@@ -661,7 +710,7 @@ def create_shipment(s: Session, data: ShipmentCreate, *, today: date) -> Shipmen
     s.add(shipment)
     _flush(s)
     shipment_id = shipment.id
-    _write_batches(s, shipment_id, data)
+    _write_batches(s, shipment_id, data, lambda: _flush(s))
     _flush(s)
     return _reread(s, shipment_id, get_shipment)
 
@@ -677,7 +726,7 @@ def update_shipment(
     changes.pop("batches", None)
     _apply(edit.root, changes)
     if "batches" in data.model_fields_set:
-        _write_batches(s, id, data)
+        _write_batches(s, id, data, edit.flush)
     edit.flush()
     return _reread(s, id, get_shipment)
 
@@ -799,21 +848,21 @@ def _write_lines(
 ) -> None:
     lines = _sync_children(
         s,
-        m.ProductionLine,
         m.ProductionLine.production_order_id,
         production_order_id,
         "id",
         [line.model_dump(exclude={"allocations"}) for line in data.lines],
+        flush,
     )
     flush()  # 取得新明细的 id
     for obj, line in zip(lines, data.lines, strict=True):
         _sync_children(
             s,
-            m.ProductionAllocation,
             m.ProductionAllocation.production_line_id,
             obj.id,
             "order_delivery_line_id",
             [a.model_dump() for a in line.allocations],
+            flush,
         )
 
 

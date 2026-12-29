@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from sales_ops.api.deps import SessionDep, TodayDep, VersionDep
+from sales_ops.api.deps import SessionDep, TodayDep, VersionDep, WriteSessionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import PaymentRequestCreate, PaymentRequestOut, PaymentRequestUpdate
@@ -29,7 +29,7 @@ def get_payment_request(id: int, s: SessionDep) -> PaymentRequestOut:
 
 @router.post("", status_code=201, summary="登记请款", responses=problem_responses(*WRITE_ERRORS))
 def create_payment_request(
-    data: PaymentRequestCreate, s: SessionDep, today: TodayDep
+    data: PaymentRequestCreate, s: WriteSessionDep, today: TodayDep
 ) -> PaymentRequestOut:
     out = services.create_payment_request(s, data, today=today)
     s.commit()
@@ -44,7 +44,11 @@ def create_payment_request(
     ),
 )
 def update_payment_request(
-    id: int, data: PaymentRequestUpdate, s: SessionDep, today: TodayDep, version: VersionDep = None
+    id: int,
+    data: PaymentRequestUpdate,
+    s: WriteSessionDep,
+    today: TodayDep,
+    version: VersionDep = None,
 ) -> PaymentRequestOut:
     out = services.update_payment_request(s, id, data, today=today, expected_version=version)
     s.commit()
@@ -57,6 +61,6 @@ def update_payment_request(
     summary="删除请款",
     responses=problem_responses("not_found", "version_conflict", "validation_error", "busy"),
 )
-def delete_payment_request(id: int, s: SessionDep, version: VersionDep = None) -> None:
+def delete_payment_request(id: int, s: WriteSessionDep, version: VersionDep = None) -> None:
     services.delete_payment_request(s, id, expected_version=version)
     s.commit()
