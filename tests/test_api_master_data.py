@@ -125,7 +125,7 @@ def test_customer_patch_semantics(client):
     loaded = _ok(client.get(f"/customers/{cid}"))
     assert loaded == {
         "id": cid,
-        "version": 1,
+        "version": 2,
         "name": "Nuevo S.A.",
         "country": "PER",
         "tax_id": None,
@@ -202,11 +202,11 @@ def test_services_raise_ledger_errors(session):
     assert exc.value.field == ("country",)
 
     with pytest.raises(NotFound):
-        services.update_customer(session, 0, CustomerUpdate(name="Y"))
+        services.update_customer(session, 0, CustomerUpdate(name="Y"), expected_version=None)
 
     referenced = b.contract(session).customer_id
     with pytest.raises(StillReferenced) as exc:
-        services.delete_customer(session, referenced)
+        services.delete_customer(session, referenced, expected_version=None)
     assert exc.value.constraint == "fk_contract_customer_id_customer"
 
 

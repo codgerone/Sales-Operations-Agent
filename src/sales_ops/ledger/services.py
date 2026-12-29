@@ -8,10 +8,13 @@
   flush 时的约束错误转换成 Duplicate / StillReferenced / ConstraintViolation。
 - 事实的规则检查（_check_xxx）在写入之前进行，对象是写入后的完整状态：新建时就是输入，修改时是
   现有记录合并输入（_merged）。新建与修改因此共用同一份检查；被拒绝时会话里没有任何改动。
+- 修改与删除先锁根（_open），再核对版本号；expected_version 不设默认值，传 None 表示有意不核对
+  （规则 9.4）。修改经 _Edit.flush 写入：有实际改动时根的版本号加 1，只改了子记录也算。
 - 一次违反多条规则时返回第一条：先查输入自身（至少一条子记录、重复、实际日期），再查与别的记录的关系。
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from itertools import pairwise
@@ -26,15 +29,19 @@ from sales_ops.ledger import models as m
 from sales_ops.ledger.errors import (
     DUPLICATE_MESSAGES,
     Duplicate,
+    NotFound,
     ReferenceNotFound,
+    VersionConflict,
     from_integrity_error,
     violation,
 )
 from sales_ops.ledger.queries import (
+    get_customer,
     get_delivery_event,
-    get_existing,
     get_payment_request,
+    get_product,
     get_production_order,
+    get_project_summary,
     get_receipt,
     get_shipment,
 )
@@ -94,9 +101,62 @@ def _apply(obj: Any, changes: dict[str, Any]) -> None:
         setattr(obj, field, value)
 
 
-def _delete(s: Session, model: type, id: int) -> None:
+# ---------- 修改与删除：锁根、版本号 ----------
+
+
+def _lock_root(s: Session, model: type, id: int) -> Any:
+    """锁住聚合根并读出最新的一行：同一聚合的修改、删除从这里起排队，直到事务结束。
+
+    锁的强度是 FOR NO KEY UPDATE：与普通的 UPDATE 相同，不挡别处插入引用这一行的记录。
+    会话中之前读过的对象可能已经过时，先让它们失效，锁住之后读到的才是最新的。
+    """
+    _flush(s)
+    s.expire_all()
+    root = s.get(model, id, populate_existing=True, with_for_update={"key_share": True})
+    if root is None:
+        raise NotFound(model.__tablename__, id)
+    return root
+
+
+@dataclass(frozen=True)
+class _Edit:
+    """一次修改：已锁住的根，与锁住时读到的版本号。"""
+
+    s: Session
+    root: Any
+    base_version: int
+
+    def flush(self) -> None:
+        """有实际改动时根的版本号加 1，再写入。一次修改中可以调用多次，版本号只加一次。"""
+        s = self.s
+        if s.new or s.deleted or any(s.is_modified(obj) for obj in s.dirty):
+            self.root.version = self.base_version + 1
+        _flush(s)
+
+
+def _open(
+    s: Session,
+    model: type,
+    id: int,
+    expected_version: int | None,
+    read: Callable[[Session, int], BaseModel],
+) -> _Edit:
+    """修改、删除的第一步：锁根，核对版本号。`read` 读出冲突时返回的当前记录。"""
+    root = _lock_root(s, model, id)
+    if expected_version is not None and expected_version != root.version:
+        raise VersionConflict(model.__tablename__, id, expected_version, root.version, read(s, id))
+    return _Edit(s, root, root.version)
+
+
+def _delete(
+    s: Session,
+    model: type,
+    id: int,
+    expected_version: int | None,
+    read: Callable[[Session, int], BaseModel],
+) -> None:
     """删除一行：子记录随之删除（CASCADE）；仍被别处引用时抛 StillReferenced。"""
-    s.delete(get_existing(s, model, id))
+    s.delete(_open(s, model, id, expected_version, read).root)
     _flush(s, deleting=True)
 
 
@@ -132,10 +192,10 @@ def _sync_children(
     return result
 
 
-def _finish(s: Session) -> None:
-    """写入并让会话中的对象失效：返回值从数据库重新读取，数值精度与之后的查询一致。"""
-    _flush(s)
+def _reread(s: Session, id: int, read: Callable[[Session, int], Any]) -> Any:
+    """返回值从数据库重新读取：数值精度与之后的查询一致。"""
     s.expire_all()
+    return read(s, id)
 
 
 def _check_children(rows: Sequence[Any], what: str) -> None:
@@ -208,15 +268,17 @@ def create_project(s: Session, data: ProjectCreate) -> ProjectOut:
     return ProjectOut.model_validate(project)
 
 
-def update_project(s: Session, id: int, data: ProjectUpdate) -> ProjectOut:
-    project = get_existing(s, m.Project, id)
-    _apply(project, _changes(data))
-    _flush(s)
-    return ProjectOut.model_validate(project)
+def update_project(
+    s: Session, id: int, data: ProjectUpdate, *, expected_version: int | None
+) -> ProjectOut:
+    edit = _open(s, m.Project, id, expected_version, get_project_summary)
+    _apply(edit.root, _changes(data))
+    edit.flush()
+    return ProjectOut.model_validate(edit.root)
 
 
-def delete_project(s: Session, id: int) -> None:
-    _delete(s, m.Project, id)
+def delete_project(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.Project, id, expected_version, get_project_summary)
 
 
 # ---------- 客户 ----------
@@ -230,18 +292,20 @@ def create_customer(s: Session, data: CustomerCreate) -> CustomerOut:
     return CustomerOut.model_validate(customer)
 
 
-def update_customer(s: Session, id: int, data: CustomerUpdate) -> CustomerOut:
-    customer = get_existing(s, m.Customer, id)
+def update_customer(
+    s: Session, id: int, data: CustomerUpdate, *, expected_version: int | None
+) -> CustomerOut:
+    edit = _open(s, m.Customer, id, expected_version, get_customer)
     changes = _changes(data)
     if "country" in changes:
         _require(s, m.Country, changes["country"], ("country",))
-    _apply(customer, changes)
-    _flush(s)
-    return CustomerOut.model_validate(customer)
+    _apply(edit.root, changes)
+    edit.flush()
+    return CustomerOut.model_validate(edit.root)
 
 
-def delete_customer(s: Session, id: int) -> None:
-    _delete(s, m.Customer, id)
+def delete_customer(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.Customer, id, expected_version, get_customer)
 
 
 # ---------- 产品 ----------
@@ -254,15 +318,17 @@ def create_product(s: Session, data: ProductCreate) -> ProductOut:
     return ProductOut.model_validate(product)
 
 
-def update_product(s: Session, id: int, data: ProductUpdate) -> ProductOut:
-    product = get_existing(s, m.Product, id)
-    _apply(product, _changes(data))
-    _flush(s)
-    return ProductOut.model_validate(product)
+def update_product(
+    s: Session, id: int, data: ProductUpdate, *, expected_version: int | None
+) -> ProductOut:
+    edit = _open(s, m.Product, id, expected_version, get_product)
+    _apply(edit.root, _changes(data))
+    edit.flush()
+    return ProductOut.model_validate(edit.root)
 
 
-def delete_product(s: Session, id: int) -> None:
-    _delete(s, m.Product, id)
+def delete_product(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.Product, id, expected_version, get_product)
 
 
 # ---------- 到账与分配（规则 7.8、7.12、7.13） ----------
@@ -357,23 +423,26 @@ def create_receipt(s: Session, data: ReceiptCreate, *, today: date) -> ReceiptDe
     _flush(s)
     receipt_id = receipt.id
     _write_allocations(s, receipt_id, data)
-    _finish(s)
-    return get_receipt(s, receipt_id)
+    _flush(s)
+    return _reread(s, receipt_id, get_receipt)
 
 
-def update_receipt(s: Session, id: int, data: ReceiptUpdate, *, today: date) -> ReceiptDetail:
+def update_receipt(
+    s: Session, id: int, data: ReceiptUpdate, *, today: date, expected_version: int | None
+) -> ReceiptDetail:
+    edit = _open(s, m.PaymentReceipt, id, expected_version, get_receipt)
     _check_receipt(s, _merged(get_receipt(s, id), data), today, receipt_id=id)
     changes = _changes(data)
     changes.pop("allocations", None)
-    _apply(get_existing(s, m.PaymentReceipt, id), changes)
+    _apply(edit.root, changes)
     if "allocations" in data.model_fields_set:
         _write_allocations(s, id, data)
-    _finish(s)
-    return get_receipt(s, id)
+    edit.flush()
+    return _reread(s, id, get_receipt)
 
 
-def delete_receipt(s: Session, id: int) -> None:
-    _delete(s, m.PaymentReceipt, id)
+def delete_receipt(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.PaymentReceipt, id, expected_version, get_receipt)
 
 
 # ---------- 请款（规则 7.8） ----------
@@ -391,17 +460,17 @@ def create_payment_request(
 
 
 def update_payment_request(
-    s: Session, id: int, data: PaymentRequestUpdate, *, today: date
+    s: Session, id: int, data: PaymentRequestUpdate, *, today: date, expected_version: int | None
 ) -> PaymentRequestOut:
+    edit = _open(s, m.PaymentRequest, id, expected_version, get_payment_request)
     _check_actual_dates(today, [("请款日", _merged(get_payment_request(s, id), data).requested_on)])
-    request = get_existing(s, m.PaymentRequest, id)
-    _apply(request, _changes(data))
-    _flush(s)
-    return PaymentRequestOut.model_validate(request)
+    _apply(edit.root, _changes(data))
+    edit.flush()
+    return PaymentRequestOut.model_validate(edit.root)
 
 
-def delete_payment_request(s: Session, id: int) -> None:
-    _delete(s, m.PaymentRequest, id)
+def delete_payment_request(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.PaymentRequest, id, expected_version, get_payment_request)
 
 
 # ---------- 交付事件（规则 8.5、8.6、8.11） ----------
@@ -450,17 +519,17 @@ def create_delivery_event(
 
 
 def update_delivery_event(
-    s: Session, id: int, data: DeliveryEventUpdate, *, today: date
+    s: Session, id: int, data: DeliveryEventUpdate, *, today: date, expected_version: int | None
 ) -> DeliveryEventOut:
+    edit = _open(s, m.DeliveryEvent, id, expected_version, get_delivery_event)
     _check_delivery_event(s, _merged(get_delivery_event(s, id), data), today, event_id=id)
-    event = get_existing(s, m.DeliveryEvent, id)
-    _apply(event, _changes(data))
-    _flush(s)
-    return DeliveryEventOut.model_validate(event)
+    _apply(edit.root, _changes(data))
+    edit.flush()
+    return DeliveryEventOut.model_validate(edit.root)
 
 
-def delete_delivery_event(s: Session, id: int) -> None:
-    _delete(s, m.DeliveryEvent, id)
+def delete_delivery_event(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.DeliveryEvent, id, expected_version, get_delivery_event)
 
 
 # ---------- 出运与批次（规则 2.4、8.8、8.11） ----------
@@ -538,23 +607,26 @@ def create_shipment(s: Session, data: ShipmentCreate, *, today: date) -> Shipmen
     _flush(s)
     shipment_id = shipment.id
     _write_batches(s, shipment_id, data)
-    _finish(s)
-    return get_shipment(s, shipment_id)
+    _flush(s)
+    return _reread(s, shipment_id, get_shipment)
 
 
-def update_shipment(s: Session, id: int, data: ShipmentUpdate, *, today: date) -> ShipmentDetail:
+def update_shipment(
+    s: Session, id: int, data: ShipmentUpdate, *, today: date, expected_version: int | None
+) -> ShipmentDetail:
+    edit = _open(s, m.Shipment, id, expected_version, get_shipment)
     _check_shipment(s, _merged(get_shipment(s, id), data), today)
     changes = _changes(data)
     changes.pop("batches", None)
-    _apply(get_existing(s, m.Shipment, id), changes)
+    _apply(edit.root, changes)
     if "batches" in data.model_fields_set:
         _write_batches(s, id, data)
-    _finish(s)
-    return get_shipment(s, id)
+    edit.flush()
+    return _reread(s, id, get_shipment)
 
 
-def delete_shipment(s: Session, id: int) -> None:
-    _delete(s, m.Shipment, id)
+def delete_shipment(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.Shipment, id, expected_version, get_shipment)
 
 
 # ---------- 生产订单、明细与分配（规则 2.4、8.4、8.12） ----------
@@ -628,7 +700,10 @@ def _check_line_ids(current: ProductionOrderDetail, data: ProductionOrderUpdate)
 
 
 def _write_lines(
-    s: Session, production_order_id: int, data: ProductionOrderCreate | ProductionOrderUpdate
+    s: Session,
+    production_order_id: int,
+    data: ProductionOrderCreate | ProductionOrderUpdate,
+    flush: Callable[[], None],
 ) -> None:
     lines = _sync_children(
         s,
@@ -638,7 +713,7 @@ def _write_lines(
         "id",
         [line.model_dump(exclude={"allocations"}) for line in data.lines],
     )
-    _flush(s)  # 取得新明细的 id
+    flush()  # 取得新明细的 id
     for obj, line in zip(lines, data.lines, strict=True):
         _sync_children(
             s,
@@ -658,26 +733,27 @@ def create_production_order(
     s.add(order)
     _flush(s)
     order_id = order.id
-    _write_lines(s, order_id, data)
-    _finish(s)
-    return get_production_order(s, order_id)
+    _write_lines(s, order_id, data, lambda: _flush(s))
+    _flush(s)
+    return _reread(s, order_id, get_production_order)
 
 
 def update_production_order(
-    s: Session, id: int, data: ProductionOrderUpdate, *, today: date
+    s: Session, id: int, data: ProductionOrderUpdate, *, today: date, expected_version: int | None
 ) -> ProductionOrderDetail:
+    edit = _open(s, m.ProductionOrder, id, expected_version, get_production_order)
     current = get_production_order(s, id)
     if "lines" in data.model_fields_set:
         _check_line_ids(current, data)
     _check_production_order(s, _merged(current, data), today)
     changes = _changes(data)
     changes.pop("lines", None)
-    _apply(get_existing(s, m.ProductionOrder, id), changes)
+    _apply(edit.root, changes)
     if "lines" in data.model_fields_set:
-        _write_lines(s, id, data)
-    _finish(s)
-    return get_production_order(s, id)
+        _write_lines(s, id, data, edit.flush)
+    edit.flush()
+    return _reread(s, id, get_production_order)
 
 
-def delete_production_order(s: Session, id: int) -> None:
-    _delete(s, m.ProductionOrder, id)
+def delete_production_order(s: Session, id: int, *, expected_version: int | None) -> None:
+    _delete(s, m.ProductionOrder, id, expected_version, get_production_order)

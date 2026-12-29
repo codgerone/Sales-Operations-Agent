@@ -40,7 +40,7 @@ def _create(s, body):
 
 
 def _update(s, id, **body):
-    return services.update_receipt(s, id, ReceiptUpdate(**body), today=TODAY)
+    return services.update_receipt(s, id, ReceiptUpdate(**body), today=TODAY, expected_version=None)
 
 
 def _rejected(code: str, rule: str, call, *args, **kw) -> RuleViolation:
@@ -162,7 +162,7 @@ def test_update_replaces_allocations_in_place(session, ctx):
 
 def test_delete_removes_allocations(session, ctx):
     r = _create(session, _body(ctx, (ctx.n1, 100)))
-    services.delete_receipt(session, r.id)
+    services.delete_receipt(session, r.id, expected_version=None)
     stmt = select(m.ReceiptAllocation).filter_by(order_payment_node_id=ctx.n1)
     assert session.scalars(stmt).all() == []
     _create(session, _body(ctx, (ctx.n1, 100)))  # 节点又可以收满
@@ -181,7 +181,7 @@ def test_api_crud(client, ctx):
     assert client.get(url).json() == created
 
     updated = client.patch(url, json={"bank_ref": None, "received_on": "2026-05-02"}).json()
-    assert updated == {**created, "bank_ref": None, "received_on": "2026-05-02"}
+    assert updated == {**created, "version": 2, "bank_ref": None, "received_on": "2026-05-02"}
 
     assert client.delete(url).status_code == 204
     assert client.get(url).status_code == 404

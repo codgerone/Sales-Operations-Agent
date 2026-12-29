@@ -40,7 +40,9 @@ def _create(s, body):
 
 
 def _update(s, id, **body):
-    return services.update_shipment(s, id, ShipmentUpdate(**body), today=TODAY)
+    return services.update_shipment(
+        s, id, ShipmentUpdate(**body), today=TODAY, expected_version=None
+    )
 
 
 def _rejected(code: str, rule: str, call, *args, **kw) -> None:
@@ -213,7 +215,7 @@ def test_api_crud(client, session, project):
     assert client.get(url).json() == created
     assert client.get(f"/projects/{project}").json()["shipments"] == [created]
     out = client.patch(url, json={"shipped_on": "2026-06-03", "etd": None}).json()
-    assert out == {**created, "shipped_on": "2026-06-03", "etd": None}
+    assert out == {**created, "version": 2, "shipped_on": "2026-06-03", "etd": None}
 
     r = client.patch(url, json={"arrived_on": "2026-06-02"})
     assert (r.status_code, r.json()["code"], r.json()["rule"]) == (

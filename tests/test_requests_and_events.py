@@ -81,7 +81,9 @@ def test_update_event_date(session, batch):
 
     def move(on: date):
         data = DeliveryEventUpdate(occurred_on=on)
-        return services.update_delivery_event(session, accepted.id, data, today=TODAY)
+        return services.update_delivery_event(
+            session, accepted.id, data, today=TODAY, expected_version=None
+        )
 
     _out_of_order(move, date(2026, 6, 9))
     assert move(date(2026, 6, 10)).occurred_on == date(2026, 6, 10)
@@ -108,7 +110,11 @@ def test_api_event_crud(client, batch):
     new = {"id": created["id"], "version": 1}
     assert created == {**body, **new, "ref_no": "ACC-1", "note": None}
     assert client.get(url).json() == created
-    assert client.patch(url, json={"ref_no": None}).json() == {**created, "ref_no": None}
+    assert client.patch(url, json={"ref_no": None}).json() == {
+        **created,
+        "version": 2,
+        "ref_no": None,
+    }
     r = client.post("/delivery-events", json=body)
     assert (r.status_code, r.json()["code"]) == (409, "duplicate")
     assert client.delete(url).status_code == 204

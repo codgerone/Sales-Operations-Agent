@@ -1,4 +1,5 @@
-"""错误响应：RFC 9457（application/problem+json），扩展字段 `code`，按需 `rule`、`errors`、`constraint`。
+"""错误响应：RFC 9457（application/problem+json），扩展字段 `code`，按需 `rule`、`errors`、`constraint`、
+`current`。
 
 - `title` 为状态码的标准短语（RFC 9110）；`type` 省略（即 about:blank）。
 - 不返回 SQL 与数据库的原始报错；意料之外的错误只写日志。
@@ -27,6 +28,7 @@ from sales_ops.ledger.errors import (
     ReferenceNotFound,
     RuleViolation,
     StillReferenced,
+    VersionConflict,
     from_integrity_error,
 )
 
@@ -40,6 +42,7 @@ STATUS = {
     RuleViolation: 422,
     Duplicate: 409,
     StillReferenced: 409,
+    VersionConflict: 409,
     ConstraintViolation: 422,
 }
 
@@ -67,6 +70,7 @@ class Problem(BaseModel):
     rule: str | None = Field(None, description="违反业务规则时：business-rules.md 中的规则编号")
     errors: list[FieldError] | None = Field(None, description="格式不对或引用不存在时：哪些字段")
     constraint: str | None = Field(None, description="被数据库约束拦下时：约束名")
+    current: dict[str, Any] | None = Field(None, description="版本冲突时：当前的完整记录")
 
 
 def _rule(code: str, description: str, detail: str) -> tuple[int, str, dict[str, Any]]:
@@ -119,6 +123,21 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
         409,
         "仍被别的记录引用，不能删除；`constraint` 为约束名",
         {"detail": "仍被合同引用，不能删除", "constraint": "fk_contract_customer_id_customer"},
+    ),
+    "version_conflict": (
+        409,
+        "填了 `version`，而记录在那之后被改过（规则 9.4）；`current` 为当前的完整记录，看过之后重新提交",
+        {
+            "detail": "客户 1 已被改过：你依据的是第 1 版，现在是第 2 版",
+            "rule": RULES["version_conflict"],
+            "current": {
+                "id": 1,
+                "version": 2,
+                "name": "Acme Instruments GmbH",
+                "country": "DEU",
+                "tax_id": None,
+            },
+        },
     ),
     # ---------- 违反业务规则：`rule` 为规则编号（ledger/errors.py 的 RULES） ----------
     "children_required": _rule("children_required", "子记录至少要有一条", "到账的分配至少要有一条"),
@@ -240,6 +259,9 @@ def ledger_error_response(exc: LedgerError) -> JSONResponse:
     status = STATUS.get(type(exc), 422)
     if isinstance(exc, RuleViolation):
         return problem(status, exc.code, exc.detail, rule=exc.rule)
+    if isinstance(exc, VersionConflict):
+        current = exc.current.model_dump(mode="json")
+        return problem(status, exc.code, exc.detail, rule=exc.rule, current=current)
     if isinstance(exc, ConstraintError):
         return problem(status, exc.code, exc.detail, constraint=exc.constraint)
     if isinstance(exc, ReferenceNotFound):

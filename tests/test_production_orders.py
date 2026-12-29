@@ -65,7 +65,9 @@ def _create(s, body):
 
 
 def _update(s, id, **body):
-    return services.update_production_order(s, id, ProductionOrderUpdate(**body), today=TODAY)
+    return services.update_production_order(
+        s, id, ProductionOrderUpdate(**body), today=TODAY, expected_version=None
+    )
 
 
 def _rejected(code: str, rule: str, call, *args, **kw) -> None:
@@ -197,7 +199,7 @@ def test_api_crud(client, ctx):
     assert client.get(f"/projects/{ctx.project}").json()["production_orders"] == [created]
 
     out = client.patch(url, json={"completed_on": "2026-04-01"}).json()
-    assert out == {**created, "completed_on": "2026-04-01"}
+    assert out == {**created, "version": 2, "completed_on": "2026-04-01"}
     r = client.patch(url, json={"lines": [_line(ctx.p, (ctx.a1, 5), quantity="6")]})
     assert (r.status_code, r.json()["rule"]) == (422, "8.12")
     r = client.patch(url, json={"project_id": ctx.project})

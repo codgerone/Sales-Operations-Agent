@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from sales_ops.api.deps import SessionDep, TodayDep
+from sales_ops.api.deps import SessionDep, TodayDep, VersionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import (
@@ -52,12 +52,14 @@ def create_production_order(
 @router.patch(
     "/{id}",
     summary="修改生产订单；传 lines 时整体替换明细与分配",
-    responses=problem_responses("not_found", "ownership_immutable", *WRITE_ERRORS),
+    responses=problem_responses(
+        "not_found", "version_conflict", "ownership_immutable", *WRITE_ERRORS
+    ),
 )
 def update_production_order(
-    id: int, data: ProductionOrderUpdate, s: SessionDep, today: TodayDep
+    id: int, data: ProductionOrderUpdate, s: SessionDep, today: TodayDep, version: VersionDep = None
 ) -> ProductionOrderDetail:
-    out = services.update_production_order(s, id, data, today=today)
+    out = services.update_production_order(s, id, data, today=today, expected_version=version)
     s.commit()
     return out
 
@@ -66,8 +68,8 @@ def update_production_order(
     "/{id}",
     status_code=204,
     summary="删除生产订单，明细与分配一起删除",
-    responses=problem_responses("not_found", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error"),
 )
-def delete_production_order(id: int, s: SessionDep) -> None:
-    services.delete_production_order(s, id)
+def delete_production_order(id: int, s: SessionDep, version: VersionDep = None) -> None:
+    services.delete_production_order(s, id, expected_version=version)
     s.commit()

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from sales_ops.api.deps import PageDep, SessionDep, TodayDep
+from sales_ops.api.deps import PageDep, SessionDep, TodayDep, VersionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import Page, ReceiptCreate, ReceiptDetail, ReceiptUpdate
@@ -55,10 +55,14 @@ def create_receipt(data: ReceiptCreate, s: SessionDep, today: TodayDep) -> Recei
 @router.patch(
     "/{id}",
     summary="修改到账；传 allocations 时整体替换分配",
-    responses=problem_responses("not_found", "ownership_immutable", *WRITE_ERRORS),
+    responses=problem_responses(
+        "not_found", "version_conflict", "ownership_immutable", *WRITE_ERRORS
+    ),
 )
-def update_receipt(id: int, data: ReceiptUpdate, s: SessionDep, today: TodayDep) -> ReceiptDetail:
-    out = services.update_receipt(s, id, data, today=today)
+def update_receipt(
+    id: int, data: ReceiptUpdate, s: SessionDep, today: TodayDep, version: VersionDep = None
+) -> ReceiptDetail:
+    out = services.update_receipt(s, id, data, today=today, expected_version=version)
     s.commit()
     return out
 
@@ -67,8 +71,8 @@ def update_receipt(id: int, data: ReceiptUpdate, s: SessionDep, today: TodayDep)
     "/{id}",
     status_code=204,
     summary="删除到账，分配一起删除",
-    responses=problem_responses("not_found", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error"),
 )
-def delete_receipt(id: int, s: SessionDep) -> None:
-    services.delete_receipt(s, id)
+def delete_receipt(id: int, s: SessionDep, version: VersionDep = None) -> None:
+    services.delete_receipt(s, id, expected_version=version)
     s.commit()

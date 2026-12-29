@@ -27,6 +27,18 @@ SessionDep = Annotated[Session, Depends(get_session)]
 TodayDep = Annotated[date, Depends(get_today)]
 
 
+# 修改、删除依据的版本号（规则 9.4）。用查询参数：修改与删除同一种传法，一个响应中有多条记录时
+# 也对应得上。
+VersionDep = Annotated[
+    int | None,
+    Query(
+        ge=1,
+        description="依据的版本号（响应中的 version）。记录之后被改过就拒绝，并返回最新数据；"
+        "不填表示不管现在是什么，直接覆盖",
+    ),
+]
+
+
 MAX_LIMIT = 100
 
 

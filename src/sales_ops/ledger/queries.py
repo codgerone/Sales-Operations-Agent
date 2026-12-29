@@ -86,6 +86,11 @@ def list_projects(s: Session, *, q: str | None, limit: int, offset: int) -> Page
     return _page(s, stmt, ProjectOut, limit=limit, offset=offset)
 
 
+def get_project_summary(s: Session, id: int) -> ProjectOut:
+    """项目自身的字段，不含合同、订单与事实（全貌见 get_project）。"""
+    return ProjectOut.model_validate(get_existing(s, m.Project, id))
+
+
 def list_customers(
     s: Session, *, q: str | None, country: str | None, limit: int, offset: int
 ) -> Page[CustomerOut]:

@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from sales_ops.api.deps import SessionDep, TodayDep
+from sales_ops.api.deps import SessionDep, TodayDep, VersionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import PaymentRequestCreate, PaymentRequestOut, PaymentRequestUpdate
@@ -38,12 +38,14 @@ def create_payment_request(
 @router.patch(
     "/{id}",
     summary="修改请款",
-    responses=problem_responses("not_found", "ownership_immutable", *WRITE_ERRORS),
+    responses=problem_responses(
+        "not_found", "version_conflict", "ownership_immutable", *WRITE_ERRORS
+    ),
 )
 def update_payment_request(
-    id: int, data: PaymentRequestUpdate, s: SessionDep, today: TodayDep
+    id: int, data: PaymentRequestUpdate, s: SessionDep, today: TodayDep, version: VersionDep = None
 ) -> PaymentRequestOut:
-    out = services.update_payment_request(s, id, data, today=today)
+    out = services.update_payment_request(s, id, data, today=today, expected_version=version)
     s.commit()
     return out
 
@@ -52,8 +54,8 @@ def update_payment_request(
     "/{id}",
     status_code=204,
     summary="删除请款",
-    responses=problem_responses("not_found", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error"),
 )
-def delete_payment_request(id: int, s: SessionDep) -> None:
-    services.delete_payment_request(s, id)
+def delete_payment_request(id: int, s: SessionDep, version: VersionDep = None) -> None:
+    services.delete_payment_request(s, id, expected_version=version)
     s.commit()

@@ -7,6 +7,7 @@
 from collections.abc import Sequence
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 
 # 表的中文名：错误消息中指明"被谁引用"。
@@ -54,7 +55,7 @@ DUPLICATE_MESSAGES = {
 }
 
 
-# 登记时检查的规则：错误代码 → 规则编号（docs/business-rules.md；"ER 图"指 docs/business-model.mmd）。
+# 写入时检查的规则：错误代码 → 规则编号（docs/business-rules.md；"ER 图"指 docs/business-model.mmd）。
 RULES = {
     "children_required": "ER 图",
     "ownership_immutable": "9.3",
@@ -69,6 +70,7 @@ RULES = {
     "delivery_date_not_d_group": "8.8",
     "customs_date_not_ddp": "8.8",
     "delivery_steps_out_of_order": "8.11",
+    "version_conflict": "9.4",
 }
 
 
@@ -123,6 +125,22 @@ class RuleViolation(LedgerError):
 def violation(code: str, detail: str) -> RuleViolation:
     """按 RULES 补上规则编号。用法：`raise violation("node_over_received", "……")`。"""
     return RuleViolation(code, RULES[code], detail)
+
+
+class VersionConflict(LedgerError):
+    """修改、删除时说明了依据的版本，而记录之后被改过（规则 9.4）。
+
+    `current` 是当前的完整记录。服务端不自动合并或重试：要看过最新数据再决定怎么改。
+    """
+
+    code = "version_conflict"
+    rule = RULES[code]
+
+    def __init__(self, table: str, id: Any, expected: int, version: int, current: BaseModel):
+        super().__init__(
+            f"{table_label(table)} {id} 已被改过：你依据的是第 {expected} 版，现在是第 {version} 版"
+        )
+        self.expected, self.version, self.current = expected, version, current
 
 
 class ConstraintError(LedgerError):
