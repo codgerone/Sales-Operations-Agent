@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from sales_ops.api.errors import document_problem_responses, register_error_handlers
 from sales_ops.api.routes import (
+    audit,
     code_tables,
     customers,
     delivery_events,
@@ -57,6 +58,7 @@ def create_app(settings: Settings) -> FastAPI:
         customers,
         products,
         code_tables,
+        audit,
     ):
         app.include_router(module.router)
     document_problem_responses(app)

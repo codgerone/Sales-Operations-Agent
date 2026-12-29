@@ -12,7 +12,7 @@
   NodeAllocationOut）不带。
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Generic, TypeVar
 
@@ -23,6 +23,8 @@ from sales_ops.ledger.vocab import (
     AmountMethod,
     AnchorEvent,
     AppliesTo,
+    AuditAction,
+    AuditPath,
     Awaiting,
     ChangeType,
     DeliveryEventType,
@@ -599,3 +601,34 @@ class ProjectDetail(ProjectOut):
     orders: list[OrderDetail]
     production_orders: list[ProductionOrderDetail]
     shipments: list[ShipmentDetail]
+
+
+# ---------- 审计 ----------
+
+
+class FieldChangeOut(OutModel):
+    before: Any
+    after: Any
+
+
+class AuditChangeOut(OutModel):
+    """一条记录的变化。before、after 是整行，按当时的表结构。"""
+
+    table_name: str
+    row_id: int
+    action: AuditAction
+    changed: dict[str, FieldChangeOut] | None = Field(
+        description="修改时：改了哪些字段；新建、删除时为空"
+    )
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+
+
+class AuditOperationOut(OutModel):
+    """一次写入，与它改动的全部记录。"""
+
+    id: int
+    recorded_at: datetime = Field(description="写入的时刻（业务时区）")
+    path: AuditPath
+    reason: str | None
+    changes: list[AuditChangeOut]

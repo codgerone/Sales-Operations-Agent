@@ -206,6 +206,68 @@ def test_values_are_stored_in_column_precision(session):
     assert changes[-1].after["amount"] == "12.50"
 
 
+# ---------- 查询接口 ----------
+
+
+def _history(client, **params) -> dict:
+    r = client.get("/audit/operations", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_api_history_of_one_record(client, session):
+    """只改了子记录的操作也在根的历史中；别的记录不在；删除后仍可查。"""
+    s = SAMPLES["payment_receipt"](session)
+    created = client.post(s.path, json=s.create).json()
+    client.post("/customers", json={"name": "别的", "country": "PER"})
+    first, second = s.create["allocations"]
+    swapped = [{**first, "amount": "20"}, {**second, "amount": "10"}]
+    client.patch(f"{s.path}/{created['id']}", json={"allocations": swapped})
+    client.delete(f"{s.path}/{created['id']}", params={"reason": "重复登记"})
+
+    page = _history(client, table="payment_receipt", id=created["id"])
+    assert page["total"] == 3
+    delete, swap, create = page["items"]
+    assert [len(op["changes"]) for op in (delete, swap, create)] == [3, 3, 3]
+    assert (delete["path"], delete["reason"]) == ("manual", "重复登记")
+    assert {c["changed"] is None for c in delete["changes"] + create["changes"]} == {True}
+    root, *allocations = sorted(swap["changes"], key=lambda c: c["table_name"])
+    assert root["changed"] == {"version": {"before": 1, "after": 2}}
+    assert [a["changed"] for a in allocations] == [
+        {"amount": {"before": "10.00", "after": "20.00"}},
+        {"amount": {"before": "20.00", "after": "10.00"}},
+    ]
+
+
+def test_api_recent_operations(client):
+    for name in ("一", "二", "三"):
+        client.post("/customers", json={"name": name, "country": "PER"})
+    page = _history(client, limit=2)
+    assert page["total"] == 3
+    assert [op["changes"][0]["after"]["name"] for op in page["items"]] == ["三", "二"]
+    assert page["items"][0]["recorded_at"].endswith("+08:00")
+    last = _history(client, limit=2, offset=2)["items"]
+    assert [op["changes"][0]["after"]["name"] for op in last] == ["一"]
+
+
+def test_api_no_history_is_empty(client):
+    assert _history(client, table="customer", id=0) == {"items": [], "total": 0}
+
+
+@pytest.mark.parametrize(
+    ("params", "field"),
+    [
+        ({"table": "customer"}, "id"),
+        ({"id": 1}, "table"),
+        ({"table": "contract", "id": 1}, "table"),
+    ],
+)
+def test_api_table_and_id_go_together(client, params, field):
+    r = client.get("/audit/operations", params=params)
+    assert (r.status_code, r.json()["code"]) == (422, "validation_error")
+    assert r.json()["errors"][0]["loc"] == ["query", field]
+
+
 # ---------- 没有遗漏的表 ----------
 
 

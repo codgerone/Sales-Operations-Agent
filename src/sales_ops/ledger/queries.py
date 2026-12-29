@@ -6,6 +6,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
+from datetime import tzinfo
 from decimal import Decimal
 from typing import Any, TypeVar
 
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from sales_ops.ledger import models as m
 from sales_ops.ledger.errors import NotFound
 from sales_ops.ledger.schemas import (
+    AuditOperationOut,
     ContractDetail,
     CountryOut,
     CurrencyOut,
@@ -373,3 +375,49 @@ def get_project(s: Session, id: int) -> ProjectDetail:
             "shipments": _shipment_details(s, rows(m.Shipment)),
         }
     )
+
+
+# ---------- 审计 ----------
+
+
+def _changed_fields(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """改了哪些字段。两边都是同一次写入时的整行，列相同。"""
+    return {k: {"before": before[k], "after": after[k]} for k in after if before[k] != after[k]}
+
+
+def list_audit_operations(
+    s: Session, *, record: tuple[str, int] | None, timezone: tzinfo, limit: int, offset: int
+) -> Page[AuditOperationOut]:
+    """审计操作，最近的在前；每个操作带它的全部记录变化。
+
+    record 为（聚合根的表名, id）时只列涉及它的操作。只改了子记录的操作也在其中：根的版本号会加 1，
+    所以根必有变化。记录已删除时照样查得到；没有历史时返回空列表。
+
+    按 id 而不是时刻排序：时刻是事务开始的时刻，等过锁的操作开始得早、写入得晚。
+    """
+    stmt = select(m.AuditOperation).order_by(m.AuditOperation.id.desc())
+    if record is not None:
+        table, row_id = record
+        involved = select(m.AuditChange.operation_id).filter_by(table_name=table, row_id=row_id)
+        stmt = stmt.where(m.AuditOperation.id.in_(involved))
+    operations, total = _page_rows(s, stmt, limit=limit, offset=offset)
+    changes = _children(s, m.AuditChange, m.AuditChange.operation_id, [op.id for op in operations])
+    items = [
+        AuditOperationOut.model_validate(
+            {
+                **_cols(op),
+                "recorded_at": op.created_at.astimezone(timezone),
+                "changes": [
+                    {
+                        **_cols(c),
+                        "changed": _changed_fields(c.before, c.after)
+                        if c.before is not None and c.after is not None
+                        else None,
+                    }
+                    for c in changes[op.id]
+                ],
+            }
+        )
+        for op in operations
+    ]
+    return Page[AuditOperationOut](items=items, total=total)

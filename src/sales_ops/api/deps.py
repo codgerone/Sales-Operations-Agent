@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, Query, Request
 from sqlalchemy.orm import Session
@@ -19,6 +20,11 @@ def get_session(request: Request) -> Iterator[Session]:
     """
     with request.app.state.session_factory() as session:
         yield session
+
+
+def get_timezone(request: Request) -> ZoneInfo:
+    """业务时区（BUSINESS_TIMEZONE）。"""
+    return request.app.state.timezone
 
 
 def get_today(request: Request) -> date:
@@ -45,6 +51,7 @@ def get_write_session(
 
 WriteSessionDep = Annotated[Session, Depends(get_write_session)]
 TodayDep = Annotated[date, Depends(get_today)]
+TimezoneDep = Annotated[ZoneInfo, Depends(get_timezone)]
 
 
 # 修改、删除依据的版本号（规则 9.4）。用查询参数：修改与删除同一种传法，一个响应中有多条记录时
