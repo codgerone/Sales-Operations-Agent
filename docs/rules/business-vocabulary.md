@@ -1,6 +1,6 @@
 # 业务枚举取值的含义
 
-最后更新：2026-12-09（V1.2）
+最后更新：2026-12-29（V1.4）
 
 **摘要**：业务台账中每个枚举的取值与含义。取值清单以 `src/sales_ops/ledger/vocab.py` 为准，数据库 CHECK 约束由它生成；本文只写含义与判定口径，规则编号指 `business-rules.md`。
 
@@ -101,3 +101,19 @@ Incoterms 2020 的 11 个值：EXW、FCA、FAS、FOB、CFR、CIF、CPT、CIP、D
 | `accepted` | 验收 |
 
 每批每种最多一次。
+
+## 审计路径 `AuditPath`（`audit_operation.path`，规则 9.5）
+
+| 取值 | 含义 |
+|---|---|
+| `manual` | 手工登记（API） |
+
+导入流程与 Agent 的路径在各自的版本中增加。
+
+## 审计动作 `AuditAction`（`audit_change.action`，规则 9.5）
+
+| 取值 | 含义 | 改前 / 改后 |
+|---|---|---|
+| `create` | 新建一条记录 | 无 / 整行 |
+| `update` | 修改一条记录 | 整行 / 整行 |
+| `delete` | 删除一条记录 | 整行 / 无 |
