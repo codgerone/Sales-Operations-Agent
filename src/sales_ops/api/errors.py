@@ -197,6 +197,12 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
         "一行生产明细的分配之和不等于这一行的数量",
         "第 1 行生产明细的数量为 100.000，分配之和 90.000，两者必须相等",
     ),
+    "batch_line_over_produced": _rule(
+        "batch_line_over_produced",
+        "订单批次明细在各生产订单中累计分配的数量超过该行的数量",
+        "订单批次明细 24 的数量为 600.000，其他生产订单已分配 500.000，"
+        "这张再分配 200.000 就超过该行的数量",
+    ),
     "delivery_date_not_d_group": _rule(
         "delivery_date_not_d_group",
         "非 D 组术语（DAP、DPU、DDP）的批次填了预计或实际送达日",

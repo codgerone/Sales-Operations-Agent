@@ -67,6 +67,7 @@ RULES = {
     "cross_project_batch": "2.4",
     "production_product_mismatch": "8.4",
     "production_allocation_mismatch": "8.12",
+    "batch_line_over_produced": "8.13",
     "delivery_date_not_d_group": "8.8",
     "customs_date_not_ddp": "8.8",
     "delivery_steps_out_of_order": "8.11",

@@ -21,6 +21,7 @@ WRITE_ERRORS = (
     "cross_project_batch",
     "production_product_mismatch",
     "production_allocation_mismatch",
+    "batch_line_over_produced",
     "duplicate",
     "constraint_violation",
     "busy",

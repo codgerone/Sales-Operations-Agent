@@ -1,6 +1,7 @@
-"""生产订单、明细与分配：Q3 规则 5、6、7、10、11；两层子记录的整体替换；接口的状态码与格式。"""
+"""生产订单、明细与分配：Q3 规则 5、6、7、10、11，规则 8.13；两层子记录的整体替换；接口的状态码与格式。"""
 
 from datetime import date, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 
 import builders as b
@@ -145,6 +146,28 @@ def test_completed_before_issued(session, ctx):
         _create(session, _body(ctx, _line(ctx.p, (ctx.a1, 5)), completed_on=date(2026, 2, 1)))
     assert exc.value.constraint == "ck_production_order_completed_after_issued"
     assert "完成" in exc.value.detail
+
+
+def test_batch_line_produced_up_to_ordered_quantity(session, ctx):
+    """订单要 10：各生产订单累计恰好 10 可以，多一点就拒绝（规则 8.13）。"""
+    _create(session, _body(ctx, _line(ctx.p, (ctx.a1, 6))))
+    second = _body(ctx, _line(ctx.p, (ctx.a1, Decimal("4.001"))), production_no="P-2")
+    _rejected("batch_line_over_produced", "8.13", _create, session, second)
+    _create(session, _body(ctx, _line(ctx.p, (ctx.a1, 4)), production_no="P-2"))
+
+
+def test_lines_of_one_order_are_added_up(session, ctx):
+    lines = [_line(ctx.p, (ctx.a1, 6)), _line(ctx.p, (ctx.a1, 5), spec_note="特殊要求")]
+    _rejected("batch_line_over_produced", "8.13", _create, session, _body(ctx, *lines))
+
+
+def test_update_does_not_count_its_own_old_quantity(session, ctx):
+    """6 改成 10：不能把原来的 6 也算进去；改成 11 拒绝。"""
+    out = _create(session, _body(ctx, _line(ctx.p, (ctx.a1, 6))))
+    line = out.lines[0].id
+    _update(session, out.id, lines=[_line(ctx.p, (ctx.a1, 10), id=line)])
+    lines = [_line(ctx.p, (ctx.a1, 11), id=line)]
+    _rejected("batch_line_over_produced", "8.13", _update, session, out.id, lines=lines)
 
 
 # ---------- 修改 ----------

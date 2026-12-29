@@ -16,6 +16,7 @@
 - 一次违反多条规则时返回第一条：先查输入自身（至少一条子记录、重复、实际日期），再查与别的记录的关系。
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -685,11 +686,14 @@ def delete_shipment(s: Session, id: int, *, expected_version: int | None) -> Non
     _delete(s, m.Shipment, id, expected_version, get_shipment)
 
 
-# ---------- 生产订单、明细与分配（规则 2.4、8.4、8.12） ----------
+# ---------- 生产订单、明细与分配（规则 2.4、8.4、8.12、8.13） ----------
 
 
 def _check_production_order(
-    s: Session, order: ProductionOrderCreate | ProductionOrderDetail, today: date
+    s: Session,
+    order: ProductionOrderCreate | ProductionOrderDetail,
+    today: date,
+    order_id: int | None = None,
 ) -> None:
     lines = order.lines
     _check_children(lines, "生产订单的明细")
@@ -707,12 +711,17 @@ def _check_production_order(
     for i, line in enumerate(lines):
         _require(s, m.Product, line.product_id, ("lines", i, "product_id"))
 
-    # 分配指向的批次明细：所在订单的项目，所在订单明细的产品
+    # 分配指向的批次明细：数量，所在订单的项目，所在订单明细的产品
     ids = {a.order_delivery_line_id for line in lines for a in line.allocations}
     targets = {
         row.id: row
         for row in s.execute(
-            select(m.OrderDeliveryLine.id, m.CustomerOrder.project_id, m.OrderItem.product_id)
+            select(
+                m.OrderDeliveryLine.id,
+                m.OrderDeliveryLine.quantity,
+                m.CustomerOrder.project_id,
+                m.OrderItem.product_id,
+            )
             .join(m.OrderItem, m.OrderItem.id == m.OrderDeliveryLine.order_item_id)
             .join(m.CustomerOrder, m.CustomerOrder.id == m.OrderDeliveryLine.order_id)
             .where(m.OrderDeliveryLine.id.in_(ids))
@@ -742,6 +751,33 @@ def _check_production_order(
                 "production_allocation_mismatch",
                 f"第 {i} 行生产明细的数量为 {line.quantity:.3f}，"
                 f"分配之和 {allocated:.3f}，两者必须相等",
+            )
+
+    # 其他生产订单已分配给这些批次明细的数量；修改时不算这张生产订单原来的分配。
+    stmt = (
+        select(
+            m.ProductionAllocation.order_delivery_line_id, func.sum(m.ProductionAllocation.quantity)
+        )
+        .where(m.ProductionAllocation.order_delivery_line_id.in_(ids))
+        .group_by(m.ProductionAllocation.order_delivery_line_id)
+    )
+    if order_id is not None:
+        stmt = stmt.join(
+            m.ProductionLine, m.ProductionLine.id == m.ProductionAllocation.production_line_id
+        ).where(m.ProductionLine.production_order_id != order_id)
+    others = {line_id: quantity for line_id, quantity in s.execute(stmt)}
+    # 同一张生产订单的几行可以分给同一批次明细（有特殊要求的单独成行，规则 8.4），合计后再比。
+    own: Counter[int] = Counter()
+    for line in lines:
+        for a in line.allocations:
+            own[a.order_delivery_line_id] += a.quantity
+    for id, quantity in own.items():
+        limit, other = targets[id].quantity, others.get(id, 0)
+        if other + quantity > limit:
+            raise violation(
+                "batch_line_over_produced",
+                f"订单批次明细 {id} 的数量为 {limit:.3f}，其他生产订单已分配 {other:.3f}，"
+                f"这张再分配 {quantity:.3f} 就超过该行的数量",
             )
 
 
@@ -781,9 +817,16 @@ def _write_lines(
         )
 
 
+def _lock_batch_lines(s: Session, order: ProductionOrderCreate | ProductionOrderDetail) -> None:
+    """规则 8.13 的闸门：修改后分到的订单批次明细。"""
+    ids = (a.order_delivery_line_id for line in order.lines for a in line.allocations)
+    _lock_gates(s, m.OrderDeliveryLine, ids)
+
+
 def create_production_order(
     s: Session, data: ProductionOrderCreate, *, today: date
 ) -> ProductionOrderDetail:
+    _lock_batch_lines(s, data)
     _check_production_order(s, data, today)
     order = m.ProductionOrder(**data.model_dump(exclude={"lines"}))
     s.add(order)
@@ -801,7 +844,9 @@ def update_production_order(
     current = get_production_order(s, id)
     if "lines" in data.model_fields_set:
         _check_line_ids(current, data)
-    _check_production_order(s, _merged(current, data), today)
+    merged = _merged(current, data)
+    _lock_batch_lines(s, merged)
+    _check_production_order(s, merged, today, order_id=id)
     changes = _changes(data)
     changes.pop("lines", None)
     _apply(edit.root, changes)

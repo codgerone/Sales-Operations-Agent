@@ -34,6 +34,8 @@ from sales_ops.ledger.schemas import (
     DeliveryEventCreate,
     DeliveryEventUpdate,
     PaymentRequestCreate,
+    ProductionOrderCreate,
+    ProductionOrderUpdate,
     ReceiptCreate,
     ReceiptUpdate,
     ShipmentCreate,
@@ -208,11 +210,60 @@ def changed_shipment_and_changed_event(s: Session) -> Race:
     )
 
 
+def _create_production_order(project: int, product: int, line: int, quantity: int) -> Request:
+    allocation = {"order_delivery_line_id": line, "quantity": quantity}
+    data = ProductionOrderCreate(
+        project_id=project,
+        production_no=f"RACE-{next(_no)}",
+        issued_on=date(2026, 3, 1),
+        lines=[{"product_id": product, "quantity": quantity, "allocations": [allocation]}],
+    )
+    return lambda s: services.create_production_order(s, data, today=TODAY)
+
+
+def _over_produced(line: int) -> Callable[[Session], bool]:
+    total = select(func.sum(m.ProductionAllocation.quantity)).filter_by(order_delivery_line_id=line)
+    return lambda s: s.scalar(total) > s.get(m.OrderDeliveryLine, line).quantity
+
+
+def two_production_orders_for_one_batch_line(s: Session) -> Race:
+    """8.13：订单要 10，两张生产订单各排 6。"""
+    o = b.order(s)
+    item = b.order_item(s, o)
+    line = b.order_delivery_line(s, o, b.order_delivery(s, o), item).id
+    first, second = (
+        _create_production_order(o.project_id, item.product_id, line, 6) for _ in range(2)
+    )
+    return Race(first, second, "batch_line_over_produced", _over_produced(line))
+
+
+def new_and_changed_production_order(s: Session) -> Race:
+    """8.13：订单要 10，新下一张排 6；同时把已有的一张从 1 改成 6。"""
+    o = b.order(s)
+    item = b.order_item(s, o)
+    line = b.order_delivery_line(s, o, b.order_delivery(s, o), item).id
+    existing = _create_production_order(o.project_id, item.product_id, line, 1)(s).id
+    allocation = {"order_delivery_line_id": line, "quantity": 6}
+    change = ProductionOrderUpdate(
+        lines=[{"product_id": item.product_id, "quantity": 6, "allocations": [allocation]}]
+    )
+    return Race(
+        _create_production_order(o.project_id, item.product_id, line, 6),
+        lambda s: services.update_production_order(
+            s, existing, change, today=TODAY, expected_version=1
+        ),
+        "batch_line_over_produced",
+        _over_produced(line),
+    )
+
+
 RACES = [
     two_receipts_to_one_node,
     new_receipt_and_changed_receipt,
     new_shipment_and_new_event,
     changed_shipment_and_changed_event,
+    two_production_orders_for_one_batch_line,
+    new_and_changed_production_order,
 ]
 
 
