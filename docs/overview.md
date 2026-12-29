@@ -1,6 +1,6 @@
 # 系统概览
 
-最后更新：2026-12-28（V1.3 业务台账 API）
+最后更新：2026-12-29（V1.4 并发与审计）
 
 本文写系统现在能做什么、怎么准备环境与运行、怎么验收。架构与约定见 `design.md`。
 
@@ -13,9 +13,12 @@
 - 业务台账 API（`sales-ops serve`，在 API 文档页操作）：
   - 查询：项目全貌（合同、订单、生产、出运，付款节点附应收、已收、未收），合同与订单详情，主数据、代码表与到账的列表；
   - 登记、修改、删除：项目、客户、产品；生产订单、出运、交付事件、请款、到账；
-  - 违反业务规则的写入被拒绝，错误响应给出错误代码与 `business-rules.md` 的规则编号。
+  - 违反业务规则的写入被拒绝，错误响应给出错误代码与 `business-rules.md` 的规则编号；
+  - 修改、删除可以带版本号：记录在那之后被改过就拒绝，并返回最新数据；
+  - 两个请求同时到达时，跨记录的规则（到账不超应收、交付环节先后、累计排产不超订单数量）仍然成立；
+  - 审计：每次登记、修改、删除都留下记录，可以查一条记录的历史（已删除的也能查）或最近的改动。
 - 合同与订单只能查询，写入等导入流程（第 4 阶段）。
-- 没有鉴权（只在本机监听）、并发控制、审计、界面与 LLM 调用。
+- 没有鉴权（只在本机监听）、防重复提交、界面与 LLM 调用。
 
 ## 2. 准备环境
 
@@ -62,19 +65,27 @@
 - 启动 `sales-ops serve`，在 `/docs` 页面上展开接口，点 "Try it out"，填参数后执行。每个接口列出可能返回的错误代码与示例。
 - 演示项目的内容与各记录的 id 写在 `src/sales_ops/ledger/demo.py` 开头。
 - 修改（`PATCH`）：没传的字段不变，传 `null` 清空；传子记录列表时整体替换，要列出全部行，每行写全字段。
+- 版本号：每条可修改的记录都带 `version`。修改、删除时填查询参数 `version`，不符返回 409 `version_conflict`，`current` 是最新数据；不填则直接覆盖。
+- 原因：登记、修改、删除时可填查询参数 `reason`，写入审计。
+- 审计：`GET /audit/operations`，最近的在前；查一条记录的历史时同时填 `table` 与 `id`。改动从 V1.4 起记录，演示数据的写入不记。
+- 返回 503 `busy` 表示另一个写入正占用同一条记录，稍后重试。
 - API 文档页的样式与脚本从 `cdn.jsdelivr.net` 加载，页面空白时检查网络代理。
 
 ## 5. 在代码中读写
 
-直接写库只经过数据库约束，不经过服务层的规则检查；正式的写入走 API 或服务函数。在 `uv run python` 中粘贴（数据库已迁移到最新）：
+直接写库只经过数据库约束，不经过服务层的规则检查；正式的写入走 API 或服务函数。写入前要用 `start_audit` 说明来源，否则报错；每个事务说明一次。在 `uv run python` 中粘贴（数据库已迁移到最新）：
 
 ```python
 from sqlalchemy import select
 from sales_ops.config import Settings
 from sales_ops.db import create_engine_from, make_session_factory
+from sales_ops.ledger.audit import start_audit
 from sales_ops.ledger.models import Customer
+from sales_ops.ledger.vocab import AuditPath
 factory = make_session_factory(create_engine_from(Settings().database_url.get_secret_value()))
-with factory() as s, s.begin(): s.add(Customer(name="Acme Instruments GmbH", country="DEU"))
+with factory() as s, s.begin():
+    start_audit(s, AuditPath.MANUAL, "试写")
+    s.add(Customer(name="Acme Instruments GmbH", country="DEU"))
 
 with factory() as s: print([(c.id, c.name, c.created_at) for c in s.scalars(select(Customer))])
 
@@ -86,4 +97,4 @@ with factory() as s: print([(c.id, c.name, c.created_at) for c in s.scalars(sele
 
 - 自动检查：`uv run pytest`、`uv run ruff check`、`uv run ruff format --check` 全部通过。
 - 登记规则的验收步骤写成了测试（`tests/test_api_acceptance.py`），在演示项目上依次执行。
-- 测试使用单独的测试库（`<库名>_test`，迁移往返测试另用 `<库名>_migrations_test`），不影响开发库；库不存在时自动创建。
+- 测试使用单独的测试库（`<库名>_test`，迁移往返测试另用 `<库名>_migrations_test`，并发测试另用 `<库名>_concurrency_test`），不影响开发库；库不存在时自动创建。

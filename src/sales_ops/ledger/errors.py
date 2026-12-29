@@ -7,7 +7,8 @@
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 # 表的中文名：错误消息中指明"被谁引用"。
 TABLE_LABELS = {
@@ -54,7 +55,7 @@ DUPLICATE_MESSAGES = {
 }
 
 
-# 登记时检查的规则：错误代码 → 规则编号（docs/business-rules.md；"ER 图"指 docs/business-model.mmd）。
+# 写入时检查的规则：错误代码 → 规则编号（docs/business-rules.md；"ER 图"指 docs/business-model.mmd）。
 RULES = {
     "children_required": "ER 图",
     "ownership_immutable": "9.3",
@@ -66,9 +67,11 @@ RULES = {
     "cross_project_batch": "2.4",
     "production_product_mismatch": "8.4",
     "production_allocation_mismatch": "8.12",
+    "batch_line_over_produced": "8.13",
     "delivery_date_not_d_group": "8.8",
     "customs_date_not_ddp": "8.8",
     "delivery_steps_out_of_order": "8.11",
+    "version_conflict": "9.4",
 }
 
 
@@ -125,6 +128,22 @@ def violation(code: str, detail: str) -> RuleViolation:
     return RuleViolation(code, RULES[code], detail)
 
 
+class VersionConflict(LedgerError):
+    """修改、删除时说明了依据的版本，而记录之后被改过（规则 9.4）。
+
+    `current` 是当前的完整记录。服务端不自动合并或重试：要看过最新数据再决定怎么改。
+    """
+
+    code = "version_conflict"
+    rule = RULES[code]
+
+    def __init__(self, table: str, id: Any, expected: int, version: int, current: BaseModel):
+        super().__init__(
+            f"{table_label(table)} {id} 已被改过：你依据的是第 {expected} 版，现在是第 {version} 版"
+        )
+        self.expected, self.version, self.current = expected, version, current
+
+
 class ConstraintError(LedgerError):
     """到了数据库才被拦下的约束错误；`constraint` 是约束名（design.md 第 4 节的命名约定）。"""
 
@@ -145,6 +164,27 @@ class ConstraintViolation(ConstraintError):
     """CHECK、非空、写入时的外键：说明上层校验漏了一种情况，应补测试。"""
 
     code = "constraint_violation"
+
+
+class Busy(LedgerError):
+    """等别的事务释放锁超时，或与别的事务死锁：没有写入任何改动，稍后重试即可。
+
+    加锁顺序统一（services 开头的约定），死锁不应出现；出现说明有代码没按约定加锁。
+    """
+
+    code = "busy"
+
+
+BUSY_MESSAGES = {
+    "55P03": "记录正被另一个操作占用，等待超时；请稍后重试",
+    "40P01": "与另一个操作互相等待（死锁），已取消；请稍后重试",
+}
+
+
+def from_operational_error(exc: OperationalError) -> Busy | None:
+    """等锁超时与死锁转换成 Busy；其余（如连接断开）返回 None，由调用方原样抛出。"""
+    message = BUSY_MESSAGES.get(getattr(exc.orig, "sqlstate", None))
+    return Busy(message) if message else None
 
 
 def from_integrity_error(exc: IntegrityError, *, deleting: bool) -> ConstraintError:

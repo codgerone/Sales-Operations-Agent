@@ -72,6 +72,10 @@ def test_project_view_facts_hang_under_their_owner(client, demo_id):
     assert [e["event_type"] for e in batch1["delivery_events"]] == ["installed"]
     assert [e["event_type"] for e in batch2["delivery_events"]] == ["installed", "accepted"]
     assert len(batch2["lines"]) == 3
+    # 嵌套的请款、交付事件可以据此修改，带版本号；只作引用的出运不带
+    requests = [p for n in order_a["payment_nodes"] for p in n["payment_requests"]]
+    assert {x["version"] for x in [*requests, *batch2["delivery_events"]]} == {1}
+    assert "version" not in batch2["shipment"]
 
     (po,) = view["production_orders"]
     assert po["production_no"] == "PRD-2026-0001"

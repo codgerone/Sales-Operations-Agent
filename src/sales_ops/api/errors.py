@@ -1,4 +1,5 @@
-"""错误响应：RFC 9457（application/problem+json），扩展字段 `code`，按需 `rule`、`errors`、`constraint`。
+"""错误响应：RFC 9457（application/problem+json），扩展字段 `code`，按需 `rule`、`errors`、`constraint`、
+`current`。
 
 - `title` 为状态码的标准短语（RFC 9110）；`type` 省略（即 about:blank）。
 - 不返回 SQL 与数据库的原始报错；意料之外的错误只写日志。
@@ -14,11 +15,13 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sales_ops.ledger.errors import (
+    BUSY_MESSAGES,
     RULES,
+    Busy,
     ConstraintError,
     ConstraintViolation,
     Duplicate,
@@ -27,7 +30,9 @@ from sales_ops.ledger.errors import (
     ReferenceNotFound,
     RuleViolation,
     StillReferenced,
+    VersionConflict,
     from_integrity_error,
+    from_operational_error,
 )
 
 logger = logging.getLogger("sales_ops.api")
@@ -40,8 +45,12 @@ STATUS = {
     RuleViolation: 422,
     Duplicate: 409,
     StillReferenced: 409,
+    VersionConflict: 409,
     ConstraintViolation: 422,
+    Busy: 503,
 }
+
+RETRY_AFTER_SECONDS = 1  # 503 busy 的 Retry-After
 
 
 # Python 3.11 的 HTTPStatus 仍用旧短语；RFC 9110 改名为 Unprocessable Content。
@@ -67,6 +76,7 @@ class Problem(BaseModel):
     rule: str | None = Field(None, description="违反业务规则时：business-rules.md 中的规则编号")
     errors: list[FieldError] | None = Field(None, description="格式不对或引用不存在时：哪些字段")
     constraint: str | None = Field(None, description="被数据库约束拦下时：约束名")
+    current: dict[str, Any] | None = Field(None, description="版本冲突时：当前的完整记录")
 
 
 def _rule(code: str, description: str, detail: str) -> tuple[int, str, dict[str, Any]]:
@@ -120,6 +130,26 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
         "仍被别的记录引用，不能删除；`constraint` 为约束名",
         {"detail": "仍被合同引用，不能删除", "constraint": "fk_contract_customer_id_customer"},
     ),
+    "version_conflict": (
+        409,
+        "填了 `version`，而记录在那之后被改过（规则 9.4）；`current` 为当前的完整记录，看过之后重新提交",
+        {
+            "detail": "客户 1 已被改过：你依据的是第 1 版，现在是第 2 版",
+            "rule": RULES["version_conflict"],
+            "current": {
+                "id": 1,
+                "version": 2,
+                "name": "Acme Instruments GmbH",
+                "country": "DEU",
+                "tax_id": None,
+            },
+        },
+    ),
+    "busy": (
+        503,
+        "记录正被另一个操作占用，等待超时；没有写入任何改动，稍后重试（`Retry-After`）",
+        {"detail": BUSY_MESSAGES["55P03"]},
+    ),
     # ---------- 违反业务规则：`rule` 为规则编号（ledger/errors.py 的 RULES） ----------
     "children_required": _rule("children_required", "子记录至少要有一条", "到账的分配至少要有一条"),
     "ownership_immutable": _rule(
@@ -166,6 +196,12 @@ ERROR_CODES: dict[str, tuple[int, str, dict[str, Any]]] = {
         "production_allocation_mismatch",
         "一行生产明细的分配之和不等于这一行的数量",
         "第 1 行生产明细的数量为 100.000，分配之和 90.000，两者必须相等",
+    ),
+    "batch_line_over_produced": _rule(
+        "batch_line_over_produced",
+        "订单批次明细在各生产订单中累计分配的数量超过该行的数量",
+        "订单批次明细 24 的数量为 600.000，其他生产订单已分配 500.000，"
+        "这张再分配 200.000 就超过该行的数量",
     ),
     "delivery_date_not_d_group": _rule(
         "delivery_date_not_d_group",
@@ -240,6 +276,13 @@ def ledger_error_response(exc: LedgerError) -> JSONResponse:
     status = STATUS.get(type(exc), 422)
     if isinstance(exc, RuleViolation):
         return problem(status, exc.code, exc.detail, rule=exc.rule)
+    if isinstance(exc, Busy):
+        response = problem(status, exc.code, exc.detail)
+        response.headers["Retry-After"] = str(RETRY_AFTER_SECONDS)
+        return response
+    if isinstance(exc, VersionConflict):
+        current = exc.current.model_dump(mode="json")
+        return problem(status, exc.code, exc.detail, rule=exc.rule, current=current)
     if isinstance(exc, ConstraintError):
         return problem(status, exc.code, exc.detail, constraint=exc.constraint)
     if isinstance(exc, ReferenceNotFound):
@@ -265,6 +308,15 @@ def _integrity_error(request: Request, exc: IntegrityError) -> JSONResponse:
     return ledger_error_response(error)
 
 
+def _operational_error(request: Request, exc: OperationalError) -> JSONResponse:
+    """兜底：服务层没有转换的等锁超时与死锁。其余（如连接断开）原样抛出，按 500 处理。"""
+    error = from_operational_error(exc)
+    if error is None:
+        raise exc
+    logger.warning("请求 %s %s：%s", request.method, request.url.path, error.detail)
+    return ledger_error_response(error)
+
+
 def _http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     """框架自己的错误：路径不存在、方法不允许。"""
     codes = {404: "not_found", 405: "method_not_allowed"}
@@ -282,5 +334,6 @@ def register_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(LedgerError, _ledger_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(IntegrityError, _integrity_error)
+    app.add_exception_handler(OperationalError, _operational_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _internal_error)

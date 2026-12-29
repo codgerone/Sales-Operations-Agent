@@ -117,6 +117,20 @@ class DeliveryEventType(StrEnum):
     ACCEPTED = "accepted"
 
 
+class AuditPath(StrEnum):
+    """写入经过的路径（规则 9.5）。导入流程、Agent 的写入在各自的版本中增加。"""
+
+    MANUAL = "manual"
+
+
+class AuditAction(StrEnum):
+    """审计中一条记录的变化（规则 9.5）。"""
+
+    CREATE = "create"
+    UPDATE = "update"
+    DELETE = "delete"
+
+
 def enum_check(column: str, enum: type[StrEnum]) -> CheckConstraint:
     """`CHECK (<列> IN (<枚举全部取值>))`，约束名 `ck_<表>_<列>_enum`。
 

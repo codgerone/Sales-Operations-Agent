@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from sales_ops.api.deps import SessionDep, TodayDep
+from sales_ops.api.deps import SessionDep, TodayDep, VersionDep, WriteSessionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import ShipmentCreate, ShipmentDetail, ShipmentUpdate
@@ -20,6 +20,7 @@ WRITE_ERRORS = (
     "delivery_steps_out_of_order",
     "duplicate",
     "constraint_violation",
+    "busy",
 )
 
 
@@ -35,7 +36,7 @@ def get_shipment(id: int, s: SessionDep) -> ShipmentDetail:
 @router.post(
     "", status_code=201, summary="登记出运及其批次", responses=problem_responses(*WRITE_ERRORS)
 )
-def create_shipment(data: ShipmentCreate, s: SessionDep, today: TodayDep) -> ShipmentDetail:
+def create_shipment(data: ShipmentCreate, s: WriteSessionDep, today: TodayDep) -> ShipmentDetail:
     out = services.create_shipment(s, data, today=today)
     s.commit()
     return out
@@ -44,12 +45,14 @@ def create_shipment(data: ShipmentCreate, s: SessionDep, today: TodayDep) -> Shi
 @router.patch(
     "/{id}",
     summary="修改出运；传 batches 时整体替换批次",
-    responses=problem_responses("not_found", "ownership_immutable", *WRITE_ERRORS),
+    responses=problem_responses(
+        "not_found", "version_conflict", "ownership_immutable", *WRITE_ERRORS
+    ),
 )
 def update_shipment(
-    id: int, data: ShipmentUpdate, s: SessionDep, today: TodayDep
+    id: int, data: ShipmentUpdate, s: WriteSessionDep, today: TodayDep, version: VersionDep = None
 ) -> ShipmentDetail:
-    out = services.update_shipment(s, id, data, today=today)
+    out = services.update_shipment(s, id, data, today=today, expected_version=version)
     s.commit()
     return out
 
@@ -58,8 +61,8 @@ def update_shipment(
     "/{id}",
     status_code=204,
     summary="删除出运，批次的出运记录一起删除",
-    responses=problem_responses("not_found", "validation_error"),
+    responses=problem_responses("not_found", "version_conflict", "validation_error", "busy"),
 )
-def delete_shipment(id: int, s: SessionDep) -> None:
-    services.delete_shipment(s, id)
+def delete_shipment(id: int, s: WriteSessionDep, version: VersionDep = None) -> None:
+    services.delete_shipment(s, id, expected_version=version)
     s.commit()

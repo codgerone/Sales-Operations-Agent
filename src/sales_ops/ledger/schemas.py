@@ -8,9 +8,11 @@
   归属字段不出现在修改模型中，传了就抛 ownership_immutable（规则 9.3，见 FactUpdate）。
   子记录列表传了就整体替换：列表里每一项都是完整的一行，没写的可空字段为空。
 - 输出模型不含 `created_at` 与复合外键的冗余列。
+- 可以据此修改的记录（聚合根）输出都带 `version`，嵌套在别处时也带；只作引用的（XxxRef、
+  NodeAllocationOut）不带。
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Generic, TypeVar
 
@@ -21,6 +23,8 @@ from sales_ops.ledger.vocab import (
     AmountMethod,
     AnchorEvent,
     AppliesTo,
+    AuditAction,
+    AuditPath,
     Awaiting,
     ChangeType,
     DeliveryEventType,
@@ -111,6 +115,7 @@ class ProjectUpdate(InModel):
 
 class ProjectOut(OutModel):
     id: int
+    version: int
     code: str
     name: str
     awaiting: Awaiting | None
@@ -130,6 +135,7 @@ class CustomerUpdate(InModel):
 
 class CustomerOut(OutModel):
     id: int
+    version: int
     name: str
     country: str
     tax_id: str | None
@@ -149,6 +155,7 @@ class ProductUpdate(InModel):
 
 class ProductOut(OutModel):
     id: int
+    version: int
     model: str
     name: str
     product_type: ProductType
@@ -191,6 +198,7 @@ class ReceiptAllocationOut(OutModel):
 
 class ReceiptDetail(OutModel):
     id: int
+    version: int
     customer_id: int
     received_on: date
     currency: str
@@ -217,6 +225,7 @@ class PaymentRequestUpdate(FactUpdate):
 
 class PaymentRequestOut(OutModel):
     id: int
+    version: int
     order_payment_node_id: int
     requested_on: date
     invoice_no: str | None
@@ -243,6 +252,7 @@ class DeliveryEventUpdate(FactUpdate):
 
 class DeliveryEventOut(OutModel):
     id: int
+    version: int
     order_delivery_id: int
     event_type: DeliveryEventType
     occurred_on: date
@@ -458,6 +468,7 @@ class ShipmentRef(OutModel):
 
 class BatchDeliveryEventOut(OutModel):
     id: int
+    version: int
     event_type: DeliveryEventType
     occurred_on: date
     ref_no: str | None
@@ -482,6 +493,7 @@ class OrderDeliveryOut(OutModel):
 
 class NodePaymentRequestOut(OutModel):
     id: int
+    version: int
     requested_on: date
     invoice_no: str | None
 
@@ -550,6 +562,7 @@ class ProductionLineOut(OutModel):
 
 class ProductionOrderDetail(OutModel):
     id: int
+    version: int
     project_id: int
     production_no: str
     issued_on: date
@@ -568,6 +581,7 @@ class ShipmentBatchOut(OutModel):
 
 class ShipmentDetail(OutModel):
     id: int
+    version: int
     project_id: int
     shipment_no: str
     requested_on: date | None
@@ -587,3 +601,34 @@ class ProjectDetail(ProjectOut):
     orders: list[OrderDetail]
     production_orders: list[ProductionOrderDetail]
     shipments: list[ShipmentDetail]
+
+
+# ---------- 审计 ----------
+
+
+class FieldChangeOut(OutModel):
+    before: Any
+    after: Any
+
+
+class AuditChangeOut(OutModel):
+    """一条记录的变化。before、after 是整行，按当时的表结构。"""
+
+    table_name: str
+    row_id: int
+    action: AuditAction
+    changed: dict[str, FieldChangeOut] | None = Field(
+        description="修改时：改了哪些字段；新建、删除时为空"
+    )
+    before: dict[str, Any] | None
+    after: dict[str, Any] | None
+
+
+class AuditOperationOut(OutModel):
+    """一次写入，与它改动的全部记录。"""
+
+    id: int
+    recorded_at: datetime = Field(description="写入的时刻（业务时区）")
+    path: AuditPath
+    reason: str | None
+    changes: list[AuditChangeOut]

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from sales_ops.api.deps import PageDep, SessionDep
+from sales_ops.api.deps import PageDep, SessionDep, VersionDep, WriteSessionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import Page, ProductCreate, ProductOut, ProductUpdate
@@ -36,9 +36,9 @@ def get_product(id: int, s: SessionDep) -> ProductOut:
     "",
     status_code=201,
     summary="新建产品",
-    responses=problem_responses("validation_error", "duplicate", "constraint_violation"),
+    responses=problem_responses("validation_error", "duplicate", "constraint_violation", "busy"),
 )
-def create_product(data: ProductCreate, s: SessionDep) -> ProductOut:
+def create_product(data: ProductCreate, s: WriteSessionDep) -> ProductOut:
     out = services.create_product(s, data)
     s.commit()
     return out
@@ -48,11 +48,18 @@ def create_product(data: ProductCreate, s: SessionDep) -> ProductOut:
     "/{id}",
     summary="修改产品",
     responses=problem_responses(
-        "not_found", "validation_error", "duplicate", "constraint_violation"
+        "not_found",
+        "version_conflict",
+        "validation_error",
+        "duplicate",
+        "constraint_violation",
+        "busy",
     ),
 )
-def update_product(id: int, data: ProductUpdate, s: SessionDep) -> ProductOut:
-    out = services.update_product(s, id, data)
+def update_product(
+    id: int, data: ProductUpdate, s: WriteSessionDep, version: VersionDep = None
+) -> ProductOut:
+    out = services.update_product(s, id, data, expected_version=version)
     s.commit()
     return out
 
@@ -61,8 +68,10 @@ def update_product(id: int, data: ProductUpdate, s: SessionDep) -> ProductOut:
     "/{id}",
     status_code=204,
     summary="删除产品（仍被明细引用时拒绝）",
-    responses=problem_responses("not_found", "still_referenced", "validation_error"),
+    responses=problem_responses(
+        "not_found", "version_conflict", "still_referenced", "validation_error", "busy"
+    ),
 )
-def delete_product(id: int, s: SessionDep) -> None:
-    services.delete_product(s, id)
+def delete_product(id: int, s: WriteSessionDep, version: VersionDep = None) -> None:
+    services.delete_product(s, id, expected_version=version)
     s.commit()

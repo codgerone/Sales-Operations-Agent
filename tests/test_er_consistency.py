@@ -1,6 +1,6 @@
 """ER 图（docs/business-model.mmd）与数据库模型一致。
 
-- ER 图中的每个实体是一张表；模型中没有 ER 图之外的表。
+- ER 图中的每个实体是一张表；模型多出的表只能是 NOT_IN_ER 中列明的（审计，不是业务实体）。
 - 每个属性是一列，类型一致；PK、FK、UK 标记与模型的主键、外键、唯一约束一致。
 - 模型多出的列只能是 IMPLEMENTATION_COLUMNS 中逐个列明的列。
 """
@@ -17,12 +17,24 @@ from sales_ops.ledger import models  # noqa: F401  注册模型到 Base.metadata
 
 ER_FILE = PROJECT_ROOT / "docs" / "business-model.mmd"
 
-# ER 图不画、只为实现服务的列（提案"通用约定"）：每张表的 created_at，加上复合外键用的冗余列。
+# ER 图不画、只为实现服务的列：每张表的 created_at，复合外键用的冗余列，聚合根的版本号。
+VERSIONED = {
+    "project",
+    "customer",
+    "product",
+    "payment_receipt",
+    "payment_request",
+    "delivery_event",
+    "shipment",
+    "production_order",
+}
 IMPLEMENTATION_COLUMNS = {
+    **{table: {"version"} for table in VERSIONED},
     "contract_delivery_line": {"contract_id"},
     "order_delivery_line": {"order_id"},
 }
 ALL_TABLES_EXTRA = {"created_at"}
+NOT_IN_ER = {"audit_operation", "audit_change"}
 
 ER_TYPES = {
     "bigint": BigInteger,
@@ -66,7 +78,7 @@ def test_er_file_is_parsed():
 
 
 def test_tables_match_entities():
-    assert set(TABLES) == set(ER)
+    assert set(TABLES) == set(ER) | NOT_IN_ER
 
 
 @pytest.mark.parametrize("table", ENTITIES)

@@ -4,7 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
-from sales_ops.api.deps import PageDep, SessionDep
+from sales_ops.api.deps import PageDep, SessionDep, VersionDep, WriteSessionDep
 from sales_ops.api.errors import problem_responses
 from sales_ops.ledger import queries, services
 from sales_ops.ledger.schemas import CustomerCreate, CustomerOut, CustomerUpdate, Page
@@ -33,9 +33,11 @@ def get_customer(id: int, s: SessionDep) -> CustomerOut:
     "",
     status_code=201,
     summary="新建客户",
-    responses=problem_responses("validation_error", "reference_not_found", "constraint_violation"),
+    responses=problem_responses(
+        "validation_error", "reference_not_found", "constraint_violation", "busy"
+    ),
 )
-def create_customer(data: CustomerCreate, s: SessionDep) -> CustomerOut:
+def create_customer(data: CustomerCreate, s: WriteSessionDep) -> CustomerOut:
     out = services.create_customer(s, data)
     s.commit()
     return out
@@ -45,11 +47,18 @@ def create_customer(data: CustomerCreate, s: SessionDep) -> CustomerOut:
     "/{id}",
     summary="修改客户",
     responses=problem_responses(
-        "not_found", "validation_error", "reference_not_found", "constraint_violation"
+        "not_found",
+        "version_conflict",
+        "validation_error",
+        "reference_not_found",
+        "constraint_violation",
+        "busy",
     ),
 )
-def update_customer(id: int, data: CustomerUpdate, s: SessionDep) -> CustomerOut:
-    out = services.update_customer(s, id, data)
+def update_customer(
+    id: int, data: CustomerUpdate, s: WriteSessionDep, version: VersionDep = None
+) -> CustomerOut:
+    out = services.update_customer(s, id, data, expected_version=version)
     s.commit()
     return out
 
@@ -58,8 +67,10 @@ def update_customer(id: int, data: CustomerUpdate, s: SessionDep) -> CustomerOut
     "/{id}",
     status_code=204,
     summary="删除客户（仍被合同、订单或到账引用时拒绝）",
-    responses=problem_responses("not_found", "still_referenced", "validation_error"),
+    responses=problem_responses(
+        "not_found", "version_conflict", "still_referenced", "validation_error", "busy"
+    ),
 )
-def delete_customer(id: int, s: SessionDep) -> None:
-    services.delete_customer(s, id)
+def delete_customer(id: int, s: WriteSessionDep, version: VersionDep = None) -> None:
+    services.delete_customer(s, id, expected_version=version)
     s.commit()

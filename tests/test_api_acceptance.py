@@ -1,4 +1,4 @@
-"""提案 V1.3 第 2 步"怎么验收"的 11 个步骤，在演示项目上依次执行；以及演示数据符合登记时的全部规则。"""
+"""提案"怎么验收"的步骤，在演示项目上依次执行：V1.3 第 2 步、V1.4；以及演示数据符合登记时的全部规则。"""
 
 from datetime import timedelta
 from types import SimpleNamespace
@@ -107,4 +107,45 @@ def test_demo_facts_satisfy_the_rules(client, session, demo):
             assert r.status_code == 200, r.text
             checked += 1
     assert checked == 1 + 2 + 3 + 7 + 5
+    assert demo.view() == demo.initial
+
+
+def test_v14_acceptance_steps(client, demo):
+    """V1.4 的步骤 1–9：版本检查与审计。步骤 10 是 test_concurrency.py。"""
+
+    def allocated(amount: int) -> dict:
+        allocation = {"order_payment_node_id": demo.balance, "amount": amount}
+        return {"amount": amount, "allocations": [allocation]}
+
+    # 1–2
+    body = {"customer_id": demo.customer_a, "received_on": "2026-10-10", "currency": "USD"}
+    r = client.post("/receipts", json={**body, **allocated(5000)})
+    assert (r.status_code, r.json()["version"]) == (201, 1)
+    rid = r.json()["id"]
+    url = f"/receipts/{rid}"
+    r = client.patch(url, params={"version": 1, "reason": "补流水号"}, json={"bank_ref": "TT-001"})
+    assert (r.status_code, r.json()["version"]) == (200, 2)
+    # 3：旧数据上的修改被拒绝
+    r = client.patch(url, params={"version": 1}, json={"bank_ref": "TT-002"})
+    _rejected(r, 409, "version_conflict", "9.4")
+    assert (r.json()["current"]["version"], r.json()["current"]["bank_ref"]) == (2, "TT-001")
+    # 4–5
+    r = client.patch(url, params={"version": 2}, json=allocated(4000))
+    assert (r.status_code, r.json()["version"]) == (200, 3)
+    r = client.patch(url, json={"bank_ref": "TT-003"})
+    assert (r.status_code, r.json()["version"]) == (200, 4)
+    # 6–7
+    _rejected(client.delete(url, params={"version": 3}), 409, "version_conflict", "9.4")
+    assert client.delete(url, params={"version": 4, "reason": "重复登记"}).status_code == 204
+    # 8
+    params = {"table": "payment_receipt", "id": rid}
+    page = client.get("/audit/operations", params=params).json()
+    assert page["total"] == 5
+    assert [op["reason"] for op in page["items"]] == ["重复登记", None, None, "补流水号", None]
+    delete, overwrite, amount, *_ = page["items"]
+    assert overwrite["changes"][0]["changed"]["bank_ref"] == {"before": "TT-001", "after": "TT-003"}
+    for op in (delete, amount):
+        tables = {c["table_name"] for c in op["changes"]}
+        assert tables == {"payment_receipt", "receipt_allocation"}
+    # 9
     assert demo.view() == demo.initial
