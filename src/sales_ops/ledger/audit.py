@@ -135,7 +135,11 @@ def _changes(s: Session) -> list[dict[str, Any]]:
         return [obj for obj in objects if obj.__tablename__ in AUDITED]
 
     found = [(AuditAction.CREATE, obj, None, _row(obj, before=False)) for obj in audited(s.new)]
-    for obj in audited(s.dirty):
+    # dirty 是无序集合，要排序：先根后子，同一张表按 id
+    for obj in sorted(
+        audited(s.dirty),
+        key=lambda o: (o.__tablename__ in AUDITED_CHILDREN, o.__tablename__, o.id),
+    ):
         before, after = _row(obj, before=True), _row(obj, before=False)
         if before != after:  # 赋了相同的值也会进入 dirty
             found.append((AuditAction.UPDATE, obj, before, after))
