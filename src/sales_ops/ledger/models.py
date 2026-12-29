@@ -1,7 +1,8 @@
 """业务台账的数据库模型：docs/business-model.mmd 中实体的物理实现。
 
 约定（docs/design.md 第 5 节）：
-- 表名、字段名 = ER 图实体名、属性名的小写形式；ER 图之外只多出 `created_at` 与复合外键用的冗余列。
+- 表名、字段名 = ER 图实体名、属性名的小写形式；ER 图之外只多出 `created_at`、
+  聚合根的版本号 `version` 与复合外键用的冗余列。
 - 可空 = 文件没写或尚未发生，不填默认值。
 - 删除规则：归属的子表 CASCADE；主数据、跨层引用 RESTRICT；同一份合同（订单）内部的引用
   NO ACTION（同样拒绝删除被引用的行，但在语句结束时才检查，删整份合同时级联删除的先后顺序不影响结果）。
@@ -63,6 +64,11 @@ def _id() -> Mapped[int]:
 
 def _created_at() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+def _version() -> Mapped[int]:
+    """聚合根的版本号：新建为 1，聚合（根与子记录）每改一次加 1（规则 9.4）。由服务层维护。"""
+    return mapped_column(Integer, nullable=False, server_default="1")
 
 
 def _fk(
@@ -168,6 +174,7 @@ class Project(Base):
     code: Mapped[str] = mapped_column(Text, unique=True)
     name: Mapped[str] = mapped_column(Text)
     awaiting: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -178,6 +185,7 @@ class Customer(Base):
     name: Mapped[str] = mapped_column(Text)
     country: Mapped[str] = _code_fk("country.code")
     tax_id: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -189,6 +197,7 @@ class Product(Base):
     model: Mapped[str] = mapped_column(Text, unique=True)
     name: Mapped[str] = mapped_column(Text)
     product_type: Mapped[str] = mapped_column(Text)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -567,6 +576,7 @@ class ProductionOrder(Base):
     issued_on: Mapped[date] = mapped_column(Date)
     required_by: Mapped[date | None] = mapped_column(Date)
     completed_on: Mapped[date | None] = mapped_column(Date)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -628,6 +638,7 @@ class Shipment(Base):
     shipped_on: Mapped[date | None] = mapped_column(Date)
     arrived_on: Mapped[date | None] = mapped_column(Date)
     customs_cleared_on: Mapped[date | None] = mapped_column(Date)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -662,6 +673,7 @@ class DeliveryEvent(Base):
     occurred_on: Mapped[date] = mapped_column(Date)
     ref_no: Mapped[str | None] = mapped_column(Text)
     note: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -677,6 +689,7 @@ class PaymentRequest(Base):
     order_payment_node_id: Mapped[int] = _fk("order_payment_node.id", RESTRICT)
     requested_on: Mapped[date] = mapped_column(Date)
     invoice_no: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -692,6 +705,7 @@ class PaymentReceipt(Base):
     currency: Mapped[str] = _code_fk("currency.code")
     amount: Mapped[Decimal] = mapped_column(MONEY)
     bank_ref: Mapped[str | None] = mapped_column(Text)
+    version: Mapped[int] = _version()
     created_at: Mapped[datetime] = _created_at()
 
 

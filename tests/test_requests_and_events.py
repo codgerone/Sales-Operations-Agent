@@ -105,7 +105,8 @@ def test_api_event_crud(client, batch):
     assert r.status_code == 201, r.text
     created = r.json()
     url = f"/delivery-events/{created['id']}"
-    assert created == {**body, "id": created["id"], "ref_no": "ACC-1", "note": None}
+    new = {"id": created["id"], "version": 1}
+    assert created == {**body, **new, "ref_no": "ACC-1", "note": None}
     assert client.get(url).json() == created
     assert client.patch(url, json={"ref_no": None}).json() == {**created, "ref_no": None}
     r = client.post("/delivery-events", json=body)
@@ -120,7 +121,8 @@ def test_api_request_crud(client, node):
     assert r.status_code == 201, r.text
     created = r.json()
     url = f"/payment-requests/{created['id']}"
-    assert client.get(url).json() == created == {**body, "id": created["id"], "invoice_no": None}
+    new = {"id": created["id"], "version": 1}
+    assert client.get(url).json() == created == {**body, **new, "invoice_no": None}
     assert client.patch(url, json={"invoice_no": "INV-1"}).json()["invoice_no"] == "INV-1"
     assert client.post("/payment-requests", json=body).status_code == 201  # 可以请款多次
     assert client.delete(url).status_code == 204

@@ -17,8 +17,19 @@ from sales_ops.ledger import models  # noqa: F401  注册模型到 Base.metadata
 
 ER_FILE = PROJECT_ROOT / "docs" / "business-model.mmd"
 
-# ER 图不画、只为实现服务的列（提案"通用约定"）：每张表的 created_at，加上复合外键用的冗余列。
+# ER 图不画、只为实现服务的列：每张表的 created_at，复合外键用的冗余列，聚合根的版本号。
+VERSIONED = {
+    "project",
+    "customer",
+    "product",
+    "payment_receipt",
+    "payment_request",
+    "delivery_event",
+    "shipment",
+    "production_order",
+}
 IMPLEMENTATION_COLUMNS = {
+    **{table: {"version"} for table in VERSIONED},
     "contract_delivery_line": {"contract_id"},
     "order_delivery_line": {"order_id"},
 }

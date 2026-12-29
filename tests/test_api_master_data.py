@@ -51,7 +51,13 @@ def test_like_wildcards_are_literal(client, session):
 
 def test_project_create_update_delete(client):
     created = _ok(client.post("/projects", json={"code": " NEW-1 ", "name": "新项目"}), 201)
-    assert created == {"id": created["id"], "code": "NEW-1", "name": "新项目", "awaiting": None}
+    assert created == {
+        "id": created["id"],
+        "version": 1,
+        "code": "NEW-1",
+        "name": "新项目",
+        "awaiting": None,
+    }
 
     pid = created["id"]
     updated = _ok(client.patch(f"/projects/{pid}", json={"awaiting": "order"}))
@@ -111,13 +117,19 @@ def test_customer_patch_semantics(client):
         client.post("/customers", json={"name": "Nuevo S.A.", "country": "PER", "tax_id": "T-1"}),
         201,
     )
-    assert set(created) == {"id", "name", "country", "tax_id"}
+    assert set(created) == {"id", "version", "name", "country", "tax_id"}
     cid = created["id"]
 
     # 传 null：清空；没传：不变
     _ok(client.patch(f"/customers/{cid}", json={"tax_id": None}))
     loaded = _ok(client.get(f"/customers/{cid}"))
-    assert loaded == {"id": cid, "name": "Nuevo S.A.", "country": "PER", "tax_id": None}
+    assert loaded == {
+        "id": cid,
+        "version": 1,
+        "name": "Nuevo S.A.",
+        "country": "PER",
+        "tax_id": None,
+    }
 
     # 非空字段传 null：在接口层拒绝
     r = client.patch(f"/customers/{cid}", json={"name": None})
