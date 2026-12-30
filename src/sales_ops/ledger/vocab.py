@@ -1,12 +1,10 @@
 """业务枚举：每个枚举一个 StrEnum，取值的含义见 docs/business-model.mmd 与 docs/business-rules.md。
 
-数据库列为 TEXT，CHECK 约束由 `enum_check` 从这里的取值生成，代码与数据库共用同一份清单。
+数据库列为 TEXT，CHECK 约束由 `db.enum_check` 从这里的取值生成，代码与数据库共用同一份清单。
 增删取值要写迁移，改对应的 CHECK 约束。
 """
 
 from enum import StrEnum
-
-from sqlalchemy import CheckConstraint
 
 
 class Incoterm(StrEnum):
@@ -129,13 +127,3 @@ class AuditAction(StrEnum):
     CREATE = "create"
     UPDATE = "update"
     DELETE = "delete"
-
-
-def enum_check(column: str, enum: type[StrEnum]) -> CheckConstraint:
-    """`CHECK (<列> IN (<枚举全部取值>))`，约束名 `ck_<表>_<列>_enum`。
-
-    列为空时条件结果为 NULL，视为通过：可空列的"没写"不受影响。
-    枚举类记在 `info["enum"]` 中，测试据此核对数据库中的取值清单与代码一致。
-    """
-    values = ", ".join(f"'{member.value}'" for member in enum)
-    return CheckConstraint(f"{column} IN ({values})", name=f"{column}_enum", info={"enum": enum})

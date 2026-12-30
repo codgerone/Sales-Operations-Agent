@@ -11,7 +11,8 @@ from alembic import context
 
 from sales_ops.config import Settings
 from sales_ops.db import Base, create_engine_from
-from sales_ops.ledger import models  # noqa: F401  注册模型到 Base.metadata
+from sales_ops.ledger import models as ledger_models  # noqa: F401  注册模型到 Base.metadata
+from sales_ops.llm import models as llm_models  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None and not config.attributes.get("skip_logging_config"):

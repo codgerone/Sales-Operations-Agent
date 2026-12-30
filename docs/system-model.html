@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>系统表 ER 图</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fff; font-family: system-ui, "Microsoft YaHei", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  #bar { flex: none; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 8px 14px;
+         background: #f7f7fb; border-bottom: 1px solid #ddd; font-size: 13px; color: #333; }
+  #bar b { font-weight: 600; }
+  #bar button { font: inherit; padding: 3px 10px; border: 1px solid #bbb; border-radius: 4px; background: #fff; cursor: pointer; }
+  #bar button:hover { background: #eef; }
+  #zv { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+  #check { padding: 2px 8px; border-radius: 4px; }
+  #check.ok { background: #ebfbee; color: #2b8a3e; }
+  #check.bad { background: #fff5f5; color: #c92a2a; }
+  #hint { color: #666; }
+  #view { flex: 1; overflow: auto; position: relative; cursor: grab; }
+  #view.panning { cursor: grabbing; user-select: none; }
+  #view.panning * { cursor: grabbing !important; }
+  #out { padding: 24px; width: max-content; }
+  #out svg { display: block; max-width: none !important; }
+  #drop { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+          background: rgba(80, 80, 200, .12); font-size: 20px; color: #334; pointer-events: none; }
+  body.dragging #drop { display: flex; }
+
+  /* 悬停：其余元素变淡，选中的线叠一层橙色，标签与两端的表描边 */
+  svg.dim .relationshipLine { opacity: .1; }
+  svg.dim .edgeLabel:not(.hl) { opacity: .1; }
+  svg.dim .node:not(.hl) { opacity: .3; }
+  .glow { fill: none; stroke: #e8590c; stroke-width: 2.2px; display: none; pointer-events: none; }
+  .glow.on { display: inline; }
+  svg.dim .relationshipLine.hl { opacity: 1; }
+  .edgeLabel.hl { font-weight: 700; }
+  .edgeLabel.hl .labelBkg, .edgeLabel.hl rect { background: #fff3bf !important; fill: #fff3bf !important; }
+  .node.hl .outer-path > path:last-child { stroke: #e8590c !important; stroke-width: 2.5px !important; }
+  .hit { fill: none; stroke: transparent; stroke-width: 14px; pointer-events: stroke; }
+</style></head>
+<body>
+<div id="bar">
+  <b>系统表 ER 图</b>
+  <span id="hint">悬停在线上：高亮这条关系与两端的表；悬停在表上：高亮它的全部关系。按住鼠标左键拖动画面。实线 = 归属，虚线 = 引用</span>
+  <span style="flex:1"></span>
+  <button id="zout" title="缩小（Ctrl + 滚轮）">−</button>
+  <span id="zv">100%</span>
+  <button id="zin" title="放大（Ctrl + 滚轮）">＋</button>
+  <button id="z100">100%</button>
+  <button id="zfit">适应窗口宽度</button>
+  <button id="open" title="也可以把 .mmd 文件拖进页面">打开其他 .mmd 文件</button>
+  <input id="file" type="file" accept=".mmd,.txt" hidden>
+  <span id="check">检查中……</span>
+</div>
+<div id="view"><div id="out">渲染中……（需要联网加载 Mermaid）</div></div>
+<div id="drop">松开以打开 .mmd 文件</div>
+
+<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+import elkLayouts from 'https://cdn.jsdelivr.net/npm/@mermaid-js/layout-elk@0/dist/mermaid-layout-elk.esm.min.mjs';
+mermaid.registerLayoutLoaders(elkLayouts);
+mermaid.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' });
+
+// 生成页面时嵌入的 ER 源文件（docs/business-model.mmd）
+const EMBEDDED = "---\nconfig:\n  layout: elk\n---\nerDiagram\n    %% 系统表 ER 图：为系统自身运行而建、不属于业务实体的表，跨版本有效\n    %% 业务实体见 docs/business-model.mmd；网页查看器 system-model.html 由 scripts/er_viewer.py 生成，改完重新生成\n    %% 线型：实线 = 归属；虚线 = 引用\n    %% 先后一律按 id 判断，不按 created_at：它是事务开始的时刻，会颠倒\n    %% 标\"枚举\"的字段只能取固定的值，由数据库的 CHECK 约束保证\n\n    %% ---------- 审计（V1.4，已实现）：业务数据改了什么，与业务改动同一事务 ----------\n    AUDIT_OPERATION ||--|{ AUDIT_CHANGE : \"1:N 一次操作改动的每条记录\"\n\n    %% ---------- LLM 调用（V2.1，已实现）：对外调用过什么，单独提交，业务回滚也保留 ----------\n    LLM_CALL ||--o{ LLM_ATTEMPT : \"1:N 真正发出的请求（最多一次成功，且是最后一次）\"\n    LLM_ATTEMPT |o..o{ LLM_CALL : \"命中缓存：沿用这次成功的结果\"\n\n    AUDIT_OPERATION {\n        bigint id PK\n        text path \"枚举：写入经过的路径，目前只有 manual 手工登记\"\n        text reason \"原因，可空\"\n        timestamptz created_at \"什么时候（API 中叫 recorded_at）\"\n    }\n\n    AUDIT_CHANGE {\n        bigint id PK\n        bigint operation_id FK\n        text table_name \"被改的表\"\n        bigint row_id \"被改的记录；不是外键，记录可能已删除\"\n        text action \"枚举：create 新建 / update 修改 / delete 删除\"\n        jsonb before \"改前整行；新建时为空\"\n        jsonb after \"改后整行；删除时为空\"\n        timestamptz created_at\n    }\n\n    LLM_CALL {\n        bigint id PK\n        text task \"哪一种任务，如 contract_extraction；不指明是哪一次执行\"\n        text prompt_version \"开发者写死的部分的版本：system、user 中的固定文字、Schema\"\n        text cache_key \"首次请求整体的哈希：模型、system、user、Schema、参数\"\n        text outcome \"枚举：最终结果。ok 或失败的种类；空 = 未完成\"\n        bigint cached_attempt_id FK \"命中缓存时指向沿用的那次尝试；否则为空\"\n        timestamptz created_at \"什么时候发起\"\n    }\n\n    LLM_ATTEMPT {\n        bigint id PK\n        bigint call_id FK\n        int attempt_no \"第几次尝试，从 1 开始\"\n        text model \"请求的模型\"\n        text served_model \"实际返回的模型\"\n        text served_by \"实际的服务方\"\n        jsonb request \"发出的完整请求（不含密钥）\"\n        jsonb response \"模型返回的原始响应；没收到时为空\"\n        text outcome \"枚举：ok = 通过全部检查（含本地校验）；否则为失败的种类\"\n        text error_detail \"哪里不合格，或服务方的报错\"\n        int input_tokens \"输入\"\n        int cached_input_tokens \"其中命中厂商提示缓存的\"\n        int output_tokens \"输出，含推理\"\n        int reasoning_tokens \"其中推理的\"\n        decimal cost_usd \"服务方返回的花费（美元）\"\n        int duration_ms \"耗时\"\n        timestamptz created_at\n    }\n";
+
+const out = document.getElementById('out');
+const view = document.getElementById('view');
+const zv = document.getElementById('zv');
+const checkEl = document.getElementById('check');
+const ZMIN = 0.1, ZMAX = 5;
+let root, natW, natH, z = 1, edges = [], renderSeq = 0, first = true;
+
+// ELK 布局：线走表与表之间的空隙，不从表底下穿过
+function withElk(src) {
+  return /^\s*---[\s\S]*?layout\s*:/m.test(src) ? src : '---\nconfig:\n  layout: elk\n---\n' + src;
+}
+
+async function draw(src) {
+  const id = 'er' + (++renderSeq);
+  checkEl.className = ''; checkEl.textContent = '检查中……';
+  const { svg } = await mermaid.render(id, withElk(src));
+  out.innerHTML = svg;
+  root = out.querySelector('svg');
+  const vb = root.viewBox.baseVal;
+  natW = vb.width; natH = vb.height;
+  root.removeAttribute('style');
+  wire(id);
+  if (first) { first = false; z = Math.min(1, (view.clientWidth - 48) / natW); }
+  setZoom(z);
+  check();
+}
+
+// 线的 data-id 形如 id_entity-A-0_entity-B-1_0；表的 id 是 <渲染id>-entity-A-0
+function wire(id) {
+  const re = /^id_(entity-.+?-\d+)_(entity-.+?-\d+)_\d+$/;
+  edges = [];
+  for (const p of root.querySelectorAll('path.relationshipLine')) {
+    const m = (p.dataset.id || '').match(re);
+    if (!m) continue;
+    const label = root.querySelector(`.edgeLabel .label[data-id="${p.dataset.id}"]`)?.closest('.edgeLabel');
+    const nodes = [m[1], m[2]].map(n => root.querySelector(`#${CSS.escape(id + '-' + n)}`)).filter(Boolean);
+    const glow = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    glow.setAttribute('d', p.getAttribute('d'));
+    glow.setAttribute('class', 'glow');
+    if (p.classList.contains('edge-pattern-dashed')) glow.setAttribute('stroke-dasharray', '6 4');
+    const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    hit.setAttribute('d', p.getAttribute('d'));
+    hit.setAttribute('class', 'hit');
+    p.after(glow, hit);
+    const e = { p, label, nodes, glow, hit };
+    edges.push(e);
+    hit.addEventListener('mouseenter', () => show([e]));
+    hit.addEventListener('mouseleave', clear);
+  }
+  for (const node of root.querySelectorAll('.node')) {
+    node.addEventListener('mouseenter', () => show(edges.filter(e => e.nodes.includes(node)), node));
+    node.addEventListener('mouseleave', clear);
+  }
+}
+
+function show(list, extra) {
+  clear();
+  root.classList.add('dim');
+  for (const e of list) {
+    e.p.classList.add('hl'); e.glow.classList.add('on'); e.label?.classList.add('hl');
+    e.nodes.forEach(n => n.classList.add('hl'));
+    e.glow.parentNode.appendChild(e.glow);   // 选中的线画在其他线上面
+    e.hit.parentNode.appendChild(e.hit);
+  }
+  extra?.classList.add('hl');
+}
+function clear() {
+  if (!root) return;
+  root.classList.remove('dim');
+  root.querySelectorAll('.hl').forEach(x => x.classList.remove('hl'));
+  root.querySelectorAll('.glow.on').forEach(x => x.classList.remove('on'));
+}
+
+// 自查：沿每条线每隔 2 个单位取点，落在任何一张表的内部即算被遮挡
+function check() {
+  const boxes = [...root.querySelectorAll('.node')].map(n => {
+    const b = n.getBBox(), m = n.getCTM(), r = root.getCTM().inverse().multiply(m);
+    return { n, x1: r.e + b.x + 1, y1: r.f + b.y + 1, x2: r.e + b.x + b.width - 1, y2: r.f + b.y + b.height - 1 };
+  });
+  const bad = [];
+  for (const e of edges) {
+    const r = root.getCTM().inverse().multiply(e.p.getCTM());
+    const len = e.p.getTotalLength();
+    for (let s = 0; s <= len; s += 2) {
+      const q = e.p.getPointAtLength(s), x = r.a * q.x + r.c * q.y + r.e, y = r.b * q.x + r.d * q.y + r.f;
+      const box = boxes.find(b => x > b.x1 && x < b.x2 && y > b.y1 && y < b.y2);
+      if (box) { bad.push(e); break; }
+    }
+  }
+  checkEl.className = bad.length ? 'bad' : 'ok';
+  checkEl.textContent = bad.length ? `有 ${bad.length} 条线被表遮挡` : `${edges.length} 条线，无一被表遮挡`;
+  checkEl.onmouseenter = bad.length ? () => show(bad) : null;
+  checkEl.onmouseleave = bad.length ? clear : null;
+  document.body.dataset.covered = bad.length;
+  document.body.dataset.edges = edges.length;
+}
+
+// 缩放：直接改 SVG 的显示尺寸，矢量重绘，任何倍率都清晰
+function setZoom(nz, cx, cy) {
+  if (!root) return;
+  nz = Math.min(ZMAX, Math.max(ZMIN, nz));
+  const rect = view.getBoundingClientRect();
+  cx ??= rect.width / 2; cy ??= rect.height / 2;
+  const ax = (view.scrollLeft + cx) / z, ay = (view.scrollTop + cy) / z;
+  z = nz;
+  root.setAttribute('width', natW * z);
+  root.setAttribute('height', natH * z);
+  view.scrollLeft = ax * z - cx; view.scrollTop = ay * z - cy;
+  zv.textContent = Math.round(z * 100) + '%';
+}
+document.getElementById('zin').onclick = () => setZoom(z * 1.25);
+document.getElementById('zout').onclick = () => setZoom(z / 1.25);
+document.getElementById('z100').onclick = () => setZoom(1);
+document.getElementById('zfit').onclick = () => setZoom((view.clientWidth - 48) / natW);
+view.addEventListener('wheel', ev => {
+  if (!ev.ctrlKey) return;
+  ev.preventDefault();
+  const rect = view.getBoundingClientRect();
+  setZoom(z * (ev.deltaY < 0 ? 1.1 : 1 / 1.1), ev.clientX - rect.left, ev.clientY - rect.top);
+}, { passive: false });
+
+// 抓手：按住左键拖动画面（点在滚动条上时不拖）
+let pan = null;
+view.addEventListener('pointerdown', ev => {
+  if (ev.button !== 0) return;
+  const r = view.getBoundingClientRect();
+  if (ev.clientX - r.left >= view.clientWidth || ev.clientY - r.top >= view.clientHeight) return;
+  pan = { x: ev.clientX, y: ev.clientY, l: view.scrollLeft, t: view.scrollTop };
+  try { view.setPointerCapture(ev.pointerId); } catch {}
+  view.classList.add('panning');
+  ev.preventDefault();
+});
+view.addEventListener('pointermove', ev => {
+  if (!pan) return;
+  view.scrollLeft = pan.l - (ev.clientX - pan.x);
+  view.scrollTop = pan.t - (ev.clientY - pan.y);
+});
+const endPan = () => { pan = null; view.classList.remove('panning'); };
+view.addEventListener('pointerup', endPan);
+view.addEventListener('pointercancel', endPan);
+
+// 打开或拖入其他 .mmd 文件（例如 ER 文件更新后，不重新生成页面也能看）
+const fileInput = document.getElementById('file');
+document.getElementById('open').onclick = () => fileInput.click();
+fileInput.onchange = async () => { if (fileInput.files[0]) await draw(await fileInput.files[0].text()); };
+addEventListener('dragover', ev => { ev.preventDefault(); document.body.classList.add('dragging'); });
+addEventListener('dragleave', ev => { if (!ev.relatedTarget) document.body.classList.remove('dragging'); });
+addEventListener('drop', async ev => {
+  ev.preventDefault(); document.body.classList.remove('dragging');
+  const f = ev.dataTransfer.files[0]; if (f) await draw(await f.text());
+});
+
+try { await draw(EMBEDDED); }
+catch (err) { out.textContent = '渲染失败：' + err.message; checkEl.className = 'bad'; checkEl.textContent = '渲染失败'; }
+</script>
+</body></html>

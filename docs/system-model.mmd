@@ -1,0 +1,65 @@
+---
+config:
+  layout: elk
+---
+erDiagram
+    %% 系统表 ER 图：为系统自身运行而建、不属于业务实体的表，跨版本有效
+    %% 业务实体见 docs/business-model.mmd；网页查看器 system-model.html 由 scripts/er_viewer.py 生成，改完重新生成
+    %% 线型：实线 = 归属；虚线 = 引用
+    %% 先后一律按 id 判断，不按 created_at：它是事务开始的时刻，会颠倒
+    %% 标"枚举"的字段只能取固定的值，由数据库的 CHECK 约束保证
+
+    %% ---------- 审计（V1.4，已实现）：业务数据改了什么，与业务改动同一事务 ----------
+    AUDIT_OPERATION ||--|{ AUDIT_CHANGE : "1:N 一次操作改动的每条记录"
+
+    %% ---------- LLM 调用（V2.1，已实现）：对外调用过什么，单独提交，业务回滚也保留 ----------
+    LLM_CALL ||--o{ LLM_ATTEMPT : "1:N 真正发出的请求（最多一次成功，且是最后一次）"
+    LLM_ATTEMPT |o..o{ LLM_CALL : "命中缓存：沿用这次成功的结果"
+
+    AUDIT_OPERATION {
+        bigint id PK
+        text path "枚举：写入经过的路径，目前只有 manual 手工登记"
+        text reason "原因，可空"
+        timestamptz created_at "什么时候（API 中叫 recorded_at）"
+    }
+
+    AUDIT_CHANGE {
+        bigint id PK
+        bigint operation_id FK
+        text table_name "被改的表"
+        bigint row_id "被改的记录；不是外键，记录可能已删除"
+        text action "枚举：create 新建 / update 修改 / delete 删除"
+        jsonb before "改前整行；新建时为空"
+        jsonb after "改后整行；删除时为空"
+        timestamptz created_at
+    }
+
+    LLM_CALL {
+        bigint id PK
+        text task "哪一种任务，如 contract_extraction；不指明是哪一次执行"
+        text prompt_version "开发者写死的部分的版本：system、user 中的固定文字、Schema"
+        text cache_key "首次请求整体的哈希：模型、system、user、Schema、参数"
+        text outcome "枚举：最终结果。ok 或失败的种类；空 = 未完成"
+        bigint cached_attempt_id FK "命中缓存时指向沿用的那次尝试；否则为空"
+        timestamptz created_at "什么时候发起"
+    }
+
+    LLM_ATTEMPT {
+        bigint id PK
+        bigint call_id FK
+        int attempt_no "第几次尝试，从 1 开始"
+        text model "请求的模型"
+        text served_model "实际返回的模型"
+        text served_by "实际的服务方"
+        jsonb request "发出的完整请求（不含密钥）"
+        jsonb response "模型返回的原始响应；没收到时为空"
+        text outcome "枚举：ok = 通过全部检查（含本地校验）；否则为失败的种类"
+        text error_detail "哪里不合格，或服务方的报错"
+        int input_tokens "输入"
+        int cached_input_tokens "其中命中厂商提示缓存的"
+        int output_tokens "输出，含推理"
+        int reasoning_tokens "其中推理的"
+        decimal cost_usd "服务方返回的花费（美元）"
+        int duration_ms "耗时"
+        timestamptz created_at
+    }

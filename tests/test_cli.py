@@ -26,6 +26,23 @@ def test_check_ok(engine, test_database_url, use_database, capsys):
     assert "sales_ops_dev" not in out  # 密码已遮蔽
 
 
+def test_check_reports_llm_configuration(
+    engine, test_database_url, use_database, monkeypatch, capsys
+):
+    """只看配置，不联网；没有配置不算失败。"""
+    use_database(test_database_url)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    assert cli.main(["check"]) == cli.EXIT_OK
+    assert "LLM：未配置" in capsys.readouterr().out
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-secret")
+    monkeypatch.setenv("LLM_MODEL", "test/model")
+    assert cli.main(["check"]) == cli.EXIT_OK
+    out = capsys.readouterr().out
+    assert "LLM：已配置，模型为 test/model" in out
+    assert "sk-secret" not in out
+
+
 def test_check_migration_not_applied(empty_migrations_database, use_database, capsys):
     use_database(empty_migrations_database)
     assert cli.main(["check"]) == cli.EXIT_MIGRATION
