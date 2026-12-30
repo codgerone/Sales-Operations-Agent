@@ -759,7 +759,7 @@ wheels = [
 
 [[package]]
 name = "sales-operations-agent"
-version = "1.4.0"
+version = "2.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

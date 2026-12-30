@@ -1,6 +1,6 @@
 # 系统概览
 
-最后更新：2026-12-29（V1.4 并发与审计）
+最后更新：2026-12-30（V2.1 统一调用与结构化输出）
 
 本文写系统现在能做什么、怎么准备环境与运行、怎么验收。架构与约定见 `design.md`。
 
@@ -18,7 +18,8 @@
   - 两个请求同时到达时，跨记录的规则（到账不超应收、交付环节先后、累计排产不超订单数量）仍然成立；
   - 审计：每次登记、修改、删除都留下记录，可以查一条记录的历史（已删除的也能查）或最近的改动。
 - 合同与订单只能查询，写入等导入流程（第 4 阶段）。
-- 没有鉴权（只在本机监听）、防重复提交、界面与 LLM 调用。
+- LLM 调用层（供后续模块使用，还没有接业务）：按给定结构返回校验过的结果，失败分种类；相同的请求沿用以前的结果；每次调用留下记录，可按任务统计花费。`sales-ops llm-demo` 演示从虚构的到账通知中提取字段。
+- 没有鉴权（只在本机监听）、防重复提交与界面。
 
 ## 2. 准备环境
 
@@ -27,7 +28,7 @@
 | 步骤 | 命令 |
 |---|---|
 | 启动本机数据库 | `docker compose up -d`（`docker compose ps` 中 `db` 为 healthy） |
-| 配置 | 复制 `.env.example` 为 `.env` |
+| 配置 | 复制 `.env.example` 为 `.env`；要调用 LLM 时填 `OPENROUTER_API_KEY`（建密钥时设每月额度上限） |
 | 安装依赖与 Python 3.11 | `uv sync` |
 | 建表 | `uv run alembic upgrade head` |
 | 检查 | `uv run sales-ops check` |
@@ -43,6 +44,8 @@
 | `uv run sales-ops check` | 检查配置、数据库连接与迁移版本 |
 | `uv run sales-ops seed-demo` | 写入演示项目 `DEMO-01`；已存在时跳过 |
 | `uv run sales-ops serve [--port 8000]` | 启动 API，只监听 `127.0.0.1`；API 文档页为 `http://127.0.0.1:8000/docs` |
+| `uv run sales-ops llm-demo [--sample no-ref] [--refresh]` | 真实调用一次 LLM（有少量花费）；`no-ref` 为没有流水号的通知；`--refresh` 不用缓存 |
+| `uv run sales-ops llm-stats` | 按任务统计 LLM 调用的次数、token、花费与耗时 |
 | `uv run alembic upgrade head` / `downgrade base` | 迁移到最新 / 撤销全部迁移 |
 | `uv run alembic current` / `history` | 当前迁移版本 / 迁移链 |
 | `uv run alembic revision --autogenerate -m "<说明>"` | 由模型与数据库的差异生成迁移草稿（须人工审核） |
@@ -51,14 +54,15 @@
 | `docker compose stop db` / `start db` | 停止 / 启动数据库 |
 | `docker compose exec db psql -U sales_ops` | 进入数据库命令行 |
 
-`sales-ops check`、`seed-demo` 与 `serve`（启动前检查）的退出码：
+`sales-ops` 各命令的退出码（`serve` 为启动前检查）：
 
 | 退出码 | 含义 |
 |---|---|
 | 0 | 全部正常 |
 | 1 | 配置缺失或无效 |
 | 2 | 连不上数据库 |
-| 3 | 迁移未执行或不是最新（`seed-demo`：表不存在） |
+| 3 | 迁移未执行或不是最新（`seed-demo`、`llm-demo`、`llm-stats`：表不存在） |
+| 4 | LLM 调用失败，含没有配置密钥 |
 
 ## 4. 使用 API
 

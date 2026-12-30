@@ -1,6 +1,6 @@
 # 系统设计
 
-最后更新：2026-12-29（V1.4 并发与审计）
+最后更新：2026-12-30（V2.1 统一调用与结构化输出）
 
 本文写架构、数据模型、各模块职责与关键机制。只写已实现的部分；字段与接口细节以代码和测试为准。
 
@@ -14,20 +14,21 @@
 | 数据库访问 | SQLAlchemy 2.x ORM（同步），驱动 psycopg 3 | `decisions/001` |
 | 迁移 | Alembic | `decisions/001` |
 | API | FastAPI（同步路由）、Uvicorn；输入输出模型用 Pydantic | `decisions/003` |
+| LLM | OpenRouter（Chat Completions，`openai` 库）；不用 LLM 框架 | `decisions/005` |
 | 配置 | pydantic-settings | — |
 | 测试与检查 | pytest；Ruff（检查规则：默认 + `I`、`UP`、`B`；格式化） | — |
 
 ## 2. 目录与模块
 
 - src 布局：代码在 `src/sales_ops/`，以可编辑方式安装进 `.venv`；测试只能通过已安装的包导入代码。
-- 模块化单体：每个后台能力模块是 `sales_ops` 下的一个子包（`vision.md` 第 4 节）。已有：`ledger`（业务台账）。
+- 模块化单体：每个后台能力模块是 `sales_ops` 下的一个子包（`vision.md` 第 4 节）。已有：`ledger`（业务台账）、`llm`（LLM 调用层，不依赖任何业务模块）。
 - 横向基础设施在包的顶层：`config.py`（配置）、`db.py`（数据库访问）、`cli.py`（命令行）。
 
 | 文件 | 职责 |
 |---|---|
 | `config.py` | `Settings`；数据库地址的密码遮蔽；测试库地址推导 |
-| `db.py` | Engine 与 Session 工厂；ORM 基类与约束命名约定；指向给定库的 Alembic 配置 |
-| `ledger/vocab.py` | 业务枚举（`StrEnum`）与由枚举生成的 CHECK 约束 |
+| `db.py` | Engine 与 Session 工厂；ORM 基类、约束命名约定、由枚举生成的 CHECK 约束；指向给定库的 Alembic 配置 |
+| `ledger/vocab.py` | 业务枚举（`StrEnum`） |
 | `ledger/models.py` | 业务台账的数据库模型（ER 图中的 28 张表，加两张审计表） |
 | `ledger/schemas.py` | 服务层的输入输出模型 |
 | `ledger/errors.py` | 业务异常；数据库约束错误的转换；规则的错误代码与编号（`RULES`） |
@@ -35,6 +36,11 @@
 | `ledger/services.py` | 写入、规则检查、版本检查与加锁 |
 | `ledger/audit.py` | 审计上下文与记录变化的会话钩子；要审计的表与豁免的表 |
 | `ledger/demo.py` | 演示项目的种子数据；开头写明项目内容 |
+| `llm/client.py` | 调用层：缓存、校验、重试、记录 |
+| `llm/provider.py` | 提供方接口与统一的请求、结果；OpenRouter 实现 |
+| `llm/schema.py` | 由 Pydantic 模型生成 JSON Schema，并检查写法 |
+| `llm/errors.py`、`llm/models.py` | 失败的种类；两张记录表 |
+| `llm/stats.py`、`llm/demo.py` | 按任务统计；演示任务 |
 | `api/app.py`、`api/deps.py` | 应用工厂；查询与写入的会话、"今天"、版本号与分页的依赖 |
 | `api/errors.py` | 业务异常 → 错误响应；API 文档中的错误说明（`ERROR_CODES`） |
 | `api/routes/` | 按资源分文件的路由 |
@@ -47,6 +53,7 @@
 - 必填项缺失或无效时，构造 `Settings` 即失败。
 - 密钥类配置用 `SecretStr`，字符串形式与 `repr` 不含明文；对外显示数据库地址时密码替换为 `***`。
 - `BUSINESS_TIMEZONE`：业务时区，默认 `Asia/Shanghai`，决定"今天"是哪一天（规则 9.1）。
+- LLM：`OPENROUTER_API_KEY` 选填，空字符串视为没有，不影响台账；`LLM_MODEL` 为模型；`LLM_DATA_COLLECTION` 为 `deny`（默认，排除可能保存数据的服务方）或 `allow`。
 - 测试库地址：环境变量 `TEST_DATABASE_URL`；未设置时为 `DATABASE_URL` 的库名加后缀 `_test`。
 
 ## 4. 数据库访问
@@ -64,7 +71,7 @@
 - 表名、字段名 = ER 图实体名、属性名的小写形式。ER 图之外只多出 `created_at`（每张表）、复合外键用的冗余列（`contract_delivery_line.contract_id`、`order_delivery_line.order_id`）、聚合根的 `version`，以及两张审计表（第 9 节）。
 - 主键：代码表 `country`、`currency` 用 ISO 三位字母代码；其余表用 `id` BIGINT IDENTITY（ALWAYS）。代码表数据由迁移写入（`migrations/data/`）。
 - 类型：金额 `NUMERIC(18,2)`；单价 `NUMERIC(18,6)`；数量 `NUMERIC(18,3)`；百分比 `NUMERIC(7,4)`（`30.0000` = 30%）；业务日期 `DATE`；记录时刻 `TIMESTAMPTZ`；变更的改前、改后 `JSONB`。
-- 枚举：列为 `TEXT`，加由 `vocab.py` 中的枚举生成的 `CHECK (列 IN (…))`，约束名 `ck_<表>_<列>_enum`。
+- 枚举：列为 `TEXT`，加由代码中的枚举生成的 `CHECK (列 IN (…))`，约束名 `ck_<表>_<列>_enum`。
 - 可空 = 文件没写或尚未发生，不填默认值。订单层的数量、单价、金额非空；事实发生的日期非空。
 - 同一份文件内的引用：被引用的行必须属于同一份合同（订单），用复合外键 `(合同或订单 id, 列) → 目标表(合同或订单 id, id)` 保证，目标表有 `UNIQUE (合同或订单 id, id)`。跨层引用（订单行指向合同行）不做复合外键。
 - 删除规则：
@@ -131,23 +138,43 @@
 - **只增不改**靠约定：代码中只有插入，数据库权限未作限制。
 - **查看**：`GET /audit/operations`，按操作编号倒序；可按聚合根的表名与 id 筛选，包含其子记录的变化。改了哪些字段在读取时计算。
 
-## 10. 命令行
+## 10. LLM 调用层
+
+其他模块只通过 `LLMClient.run` 调用 LLM：给出任务（提示词、输出结构、参数）与输入，得到校验过的对象，或带种类的 `LLMError`。取舍见 `decisions/005`；两张表见 `system-model.mmd`。
+
+- **流程**：生成请求体 → 查缓存 → 发出 → 先看错误，再看停止原因，最后按结构校验 → 记录。
+- **提供方接口**：`payload` 生成请求体，`send` 发出一次请求，`read` 解读响应；只转换事实。`openai` 库自带的重试关闭。
+- **结构化输出**：JSON Schema 严格模式，只选支持全部参数的服务方；返回后总是用 Pydantic 再校验。
+- **Schema 的写法**：根为对象、禁止多余字段、字段必填（没有写时为 null）；不用 `Decimal`、浮点数、范围与长度限制；枚举须允许 null 或含 `other`，除非用 `EXHAUSTIVE` 声明已覆盖所有情况。不符合时抛 `SchemaError`，不发请求。
+- **重试**：只有不符合结构（`invalid_output`）时，附上模型的输出与问题清单重试一次；其他失败直接返回。
+- **失败的种类**：`ErrorKind` 的 12 种。没有配置密钥时不发请求，也不留记录。不返回残缺数据，不填默认值。
+- **缓存**：就是以前成功的记录，不另建表。键为首次请求体按键排序后的 SHA-256，不含任务名、提示词版本、超时与密钥；取最近一次成功的响应，用当前的结构再校验，不通过视为没有命中；不过期；`refresh=True` 绕过。
+- **提示词版本**：`system`、`user` 中的固定文字、输出结构任何一处改动，都要提升 `prompt_version`。
+- **记录**：`llm_call` 一次调用一行（含缓存命中），`llm_attempt` 每次发出的请求一行，存完整的请求与响应。用单独的会话提交，业务回滚不影响；发请求前先提交调用行，`outcome` 为空表示未完成。除 `llm_call.outcome` 外只插入、不修改。
+- **花费**：取服务方返回的数字，只记在 `llm_attempt`。
+- **密钥**：不进请求记录；服务方的报错若回显密钥，替换为 `***`。
+- **约束**：不在业务事务中调用 LLM；业务的执行记录引用 `llm_call`，`llm` 不引用业务表。
+- **已知限制**：超时、限流、服务方故障不重试，也不换模型。
+
+## 11. 命令行
 
 - `sales-ops check` 依次检查配置、数据库连接与服务器版本、迁移版本（数据库当前版本与迁移链最新版本是否一致），在第一个失败处停止。退出码见 `overview.md` 第 3 节。
 - `sales-ops seed-demo` 在一个事务中写入演示项目 `DEMO-01`，打印各表行数；项目已存在时不写入。表不存在时提示先执行迁移。
 - `sales-ops serve` 先做与 `check` 相同的检查，通过后用 Uvicorn 启动 API，只监听 `127.0.0.1`。
+- `sales-ops llm-demo` 真实调用一次 LLM，从虚构的到账通知中提取字段，不写台账；`sales-ops llm-stats` 按任务统计调用。`check` 只显示 LLM 配置，不联网，没有配置不算失败。
 
-## 11. 测试
+## 12. 测试
 
 - 测试连接真实的 PostgreSQL，不用 SQLite 或模拟对象代替。
 - 测试库守卫：库名不以 `_test` 结尾时整轮测试终止。
 - 数据库连不上或缺少配置时，整轮测试以说明原因的消息终止，不跳过。
 - 会话级：测试库不存在时创建，并迁移到最新。
 - 函数级 `session`：每个测试在一个外层事务中运行，Session 以保存点方式加入（被测代码的 `commit` 只释放保存点），测试结束时外层事务回滚。
-- 迁移测试：在每次重建的空库 `<库名>_migrations_test` 上执行 `upgrade head → downgrade base → upgrade head`；在测试库上比较模型与最新迁移，要求无差异；数据库中的 CHECK 约束与模型逐名一致，枚举 CHECK 的取值与 `vocab.py` 一致；外键列都有索引；约束与索引名不超过 63 个字符。
+- 迁移测试：在每次重建的空库 `<库名>_migrations_test` 上执行 `upgrade head → downgrade base → upgrade head`；在测试库上比较模型与最新迁移，要求无差异；数据库中的 CHECK 约束与模型逐名一致，枚举 CHECK 的取值与代码中的枚举一致；外键列都有索引；约束与索引名不超过 63 个字符。
 - 约束测试：每条约束一个用例，在合法数据（`tests/builders.py`）上只改一处，断言错误中出现那条约束的名字。删除规则另有测试。
 - 服务层测试直接调用服务函数，每条登记规则有拒绝用例与边界上通过的用例；API 测试用 `TestClient`，会话换成测试会话，"今天"固定。
 - 并发测试：在每轮重建的 `<库名>_concurrency_test` 上真实提交，用两个连接。每条由闸门守住的规则有两类用例：去掉锁时规则被破坏，有锁时第二个请求等待后被拒绝。先后用线程、事件与 `pg_blocking_pids` 控制，不靠等待时间。
 - 审计测试：各类资源的登记、修改、删除逐一核对记录内容。测试会话默认不审计，API 测试在每个请求开始时清掉这个标记，以发现没有说明来源的路由。
 - 文档测试：`RULES` 中每个错误代码都有说明，且至少被一个接口列出。
-- ER 一致性测试：解析 `business-model.mmd`，核对表、列、类型与主键、外键、唯一标记。
+- LLM 测试不联网：假提供方按剧本返回，只替换"发出请求"一步；OpenRouter 适配器用模拟的传输层测。"业务回滚后调用记录仍在"在 `<库名>_concurrency_test` 上用两个连接测。
+- ER 一致性测试：解析 `business-model.mmd` 与 `system-model.mmd`，核对表、列、类型与主键、外键、唯一标记；两份图合起来等于全部表。
