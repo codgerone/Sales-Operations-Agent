@@ -1,4 +1,4 @@
-"""调用层：发请求 → 校验 → 不合格时带着错误重试一次 → 记录。
+"""调用层：查缓存 → 发请求 → 校验 → 不合格时带着错误重试一次 → 记录。
 
 记录用自己的会话、单独提交：业务事务回滚时，已经花掉的钱仍有记录。
 不要在业务事务中调用：一次调用要几秒到几十秒，会一直占着连接与锁。先拿到结果，再开短事务写入。
@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from sales_ops.config import Settings
@@ -53,10 +54,11 @@ class LLMTask(Generic[T]):
 
 @dataclass(frozen=True)
 class LLMResult(Generic[T]):
-    """成功的结果。花费与 token 是这次调用各次尝试之和。"""
+    """成功的结果。花费与 token 是这次调用各次尝试之和；来自缓存时没有尝试，都是 0。"""
 
     data: T
     call_id: int
+    cached: bool
     attempts: int
     cost_usd: Decimal
     input_tokens: int
@@ -71,8 +73,11 @@ class LLMClient:
         self._sessions = sessions
         self._model = model
 
-    def run(self, task: LLMTask[T], user: str) -> LLMResult[T]:
-        """执行一次任务；user 是 user 消息的全文。拿不到合格的结果时抛 `LLMError`。"""
+    def run(self, task: LLMTask[T], user: str, *, refresh: bool = False) -> LLMResult[T]:
+        """执行一次任务；user 是 user 消息的全文。拿不到合格的结果时抛 `LLMError`。
+
+        完全相同的请求成功过时直接沿用那次的结果；refresh=True 时不查缓存，重新调用。
+        """
         request = LLMRequest(
             model=self._model,
             messages=(
@@ -90,10 +95,40 @@ class LLMClient:
             prompt_version=task.prompt_version,
             cache_key=cache_key(self._provider.payload(request)),
         )
+        hit = None if refresh else self._find_cached(call.cache_key, task.output)
+        if hit:
+            call.cached_attempt_id, data = hit
+            call.outcome = Outcome.OK
+            self._save(call)
+            return LLMResult(data, call.id, True, 0, Decimal(0), 0, 0, 0)
+
         if not self._provider.configured:
             raise LLMError(ErrorKind.NOT_CONFIGURED)
         self._save(call)  # 先提交再发请求：程序中断时，这次调用显示为未完成
         return self._attempt_until_valid(task, request, call)
+
+    def _find_cached(self, key: str, output: type[T]) -> tuple[int, T] | None:
+        """最近一次请求相同、当时成功的尝试：（尝试的 id, 校验过的对象）。
+
+        用当前的结构再校验一遍：校验器可能变严了，而发给模型的 Schema 没变，键也就没变。
+        """
+        latest = (
+            select(LLMAttempt.id, LLMAttempt.response)
+            .join(LLMCall, LLMCall.id == LLMAttempt.call_id)
+            .where(
+                LLMCall.cache_key == key,
+                LLMCall.outcome == Outcome.OK,
+                LLMAttempt.outcome == Outcome.OK,
+            )
+            .order_by(LLMCall.id.desc())
+            .limit(1)
+        )
+        with self._sessions() as s:
+            row = s.execute(latest).first()
+        if row is None:
+            return None
+        data, _ = _validate(output, self._provider.read(row.response).content or "")
+        return None if data is None else (row.id, data)
 
     def _attempt_until_valid(
         self, task: LLMTask[T], request: LLMRequest, call: LLMCall
@@ -121,6 +156,7 @@ class LLMClient:
                 return LLMResult(
                     data=data,
                     call_id=call.id,
+                    cached=False,
                     attempts=len(attempts),
                     cost_usd=sum((a.cost_usd or Decimal(0) for a in attempts), Decimal(0)),
                     input_tokens=sum(a.input_tokens or 0 for a in attempts),

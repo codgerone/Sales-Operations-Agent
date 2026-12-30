@@ -1,12 +1,13 @@
-"""调用层：校验、重试、记录。假提供方按剧本返回，不联网。"""
+"""调用层：缓存、校验、重试、记录。假提供方按剧本返回，不联网。"""
 
 import json
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from llm_fakes import FakeProvider, completion
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -191,6 +192,108 @@ def test_bad_schema_is_a_program_error(make, session):
     with pytest.raises(SchemaError):
         client.run(task, "u")
     assert provider.sent == [] and _calls(session) == []
+
+
+# ---------- 缓存 ----------
+
+
+def test_same_request_is_answered_from_cache(make, session):
+    client, provider = make(completion(GOOD))
+    first = client.run(TASK, "u")
+    second, third = client.run(TASK, "u"), client.run(TASK, "u")
+    assert len(provider.sent) == 1
+    assert (first.cached, second.cached, third.cached) == (False, True, True)
+    assert second.data == first.data
+    assert (second.attempts, second.cost_usd, second.input_tokens) == (0, 0, 0)
+
+    (attempt,) = _attempts(session)
+    calls = _calls(session)
+    assert [c.outcome for c in calls] == ["ok"] * 3
+    assert [c.cached_attempt_id for c in calls] == [None, attempt.id, attempt.id]
+    assert len({c.cache_key for c in calls}) == 1
+
+
+def test_cache_works_without_key(make):
+    make(completion(GOOD))[0].run(TASK, "u")
+    assert make(configured=False)[0].run(TASK, "u").cached
+
+
+def test_result_of_a_retry_is_cached(make, session):
+    client, provider = make(completion(BAD), completion(GOOD))
+    client.run(TASK, "u")
+    assert client.run(TASK, "u").cached
+    assert len(provider.sent) == 2
+    assert _calls(session)[1].cached_attempt_id == _attempts(session)[1].id
+
+
+class Described(Notice):
+    __doc__ = None
+    payer: str = Field(description="付款人")
+
+
+@pytest.mark.parametrize(
+    ("task", "user", "options"),
+    [
+        (TASK, "另一份通知", {}),
+        (replace(TASK, system="换了提示词"), "u", {}),
+        (replace(TASK, output=create_model("Notice", __base__=Described)), "u", {}),
+        (replace(TASK, reasoning_effort="high"), "u", {}),
+        (replace(TASK, max_tokens=2000), "u", {}),
+        (replace(TASK, temperature=0.0), "u", {}),
+        (TASK, "u", {"model": "other/model"}),
+        (TASK, "u", {"data_collection": "allow"}),
+    ],
+    ids=["输入", "提示词", "Schema", "推理强度", "长度上限", "温度", "模型", "服务方限制"],
+)
+def test_any_change_in_the_request_misses(make, task, user, options):
+    make(completion(GOOD))[0].run(TASK, "u")
+    client, provider = make(completion(GOOD), **options)
+    assert not client.run(task, user).cached
+    assert len(provider.sent) == 1
+
+
+def test_task_name_and_version_are_not_part_of_the_key(make):
+    client, _ = make(completion(GOOD))
+    client.run(TASK, "u")
+    assert client.run(replace(TASK, name="x", prompt_version="2"), "u").cached
+
+
+@pytest.mark.parametrize("failure", [[ErrorKind.TIMEOUT], [completion(BAD), completion(BAD)]])
+def test_failures_are_not_cached(make, failure):
+    client, _ = make(*failure, completion(GOOD))
+    with pytest.raises(LLMError):
+        client.run(TASK, "u")
+    assert not client.run(TASK, "u").cached
+
+
+def test_stricter_validation_ignores_old_result(make):
+    """校验器变严、Schema 不变：键相同，旧结果不合格，当作没有命中。"""
+
+    class Stricter(Notice):
+        __doc__ = None
+
+        @field_validator("payer")
+        @classmethod
+        def _upper(cls, value: str) -> str:
+            if not value.isupper():
+                raise ValueError("要大写")
+            return value
+
+    stricter = replace(TASK, output=create_model("Notice", __base__=Stricter))
+    client, provider = make(completion(GOOD), completion({**GOOD, "payer": "ACME"}))
+    client.run(TASK, "u")
+    result = client.run(stricter, "u")
+    assert (result.cached, result.data.payer) == (False, "ACME")
+    assert provider.sent[0] == provider.sent[1]
+
+
+def test_refresh_calls_again_and_becomes_the_latest(make):
+    newer = {**GOOD, "payer": "Acme GmbH"}
+    client, provider = make(completion(GOOD), completion(newer))
+    client.run(TASK, "u")
+    assert client.run(TASK, "u", refresh=True).data.payer == "Acme GmbH"
+    assert client.run(TASK, "u").data.payer == "Acme GmbH"
+    assert len(provider.sent) == 2
 
 
 # ---------- 记录 ----------
