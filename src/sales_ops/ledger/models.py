@@ -32,7 +32,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from sales_ops.db import Base
+from sales_ops.db import Base, enum_check
 from sales_ops.ledger.vocab import (
     AmountMethod,
     AnchorEvent,
@@ -47,7 +47,6 @@ from sales_ops.ledger.vocab import (
     PaymentType,
     ProductType,
     Source,
-    enum_check,
 )
 
 # 外键的删除规则

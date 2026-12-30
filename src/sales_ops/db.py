@@ -8,8 +8,10 @@
         s.add(...)
 """
 
+from enum import StrEnum
+
 from alembic.config import Config
-from sqlalchemy import Engine, MetaData, create_engine
+from sqlalchemy import CheckConstraint, Engine, MetaData, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from sales_ops.config import PROJECT_ROOT
@@ -28,6 +30,16 @@ NAMING_CONVENTION = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+def enum_check(column: str, enum: type[StrEnum]) -> CheckConstraint:
+    """`CHECK (<列> IN (<枚举全部取值>))`，约束名 `ck_<表>_<列>_enum`。
+
+    列为空时条件结果为 NULL，视为通过：可空列的"没写"不受影响。
+    枚举类记在 `info["enum"]` 中，测试据此核对数据库中的取值清单与代码一致。
+    """
+    values = ", ".join(f"'{member.value}'" for member in enum)
+    return CheckConstraint(f"{column} IN ({values})", name=f"{column}_enum", info={"enum": enum})
 
 
 CONNECT_TIMEOUT_SECONDS = 5
