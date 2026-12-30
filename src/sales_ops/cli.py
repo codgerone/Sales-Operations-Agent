@@ -53,6 +53,10 @@ def check() -> int:
         _line("配置", f"DATABASE_URL 无效：{exc}。{CONFIG_HINT}")
         return EXIT_CONFIG
     _line("数据库地址", masked)
+    if settings.openrouter_api_key:
+        _line("LLM", f"已配置，模型为 {settings.llm_model}")
+    else:
+        _line("LLM", "未配置（OPENROUTER_API_KEY）。业务台账不受影响")
 
     try:
         with engine.connect() as conn:

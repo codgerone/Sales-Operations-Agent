@@ -3,9 +3,10 @@
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -27,6 +28,12 @@ class Settings(BaseSettings):
     # 业务时区：决定"今天"是哪一天（规则 9.1）。服务器常用 UTC，北京时间早上 8 点前的 UTC 日期还是前一天。
     business_timezone: str = "Asia/Shanghai"
 
+    # LLM：没有密钥时业务台账照常使用，只是不能调用 LLM。
+    openrouter_api_key: SecretStr | None = None
+    llm_model: str = Field("google/gemini-3.8-flash", min_length=1)
+    # deny：不把内容发给可能保存数据的服务方
+    llm_data_collection: Literal["deny", "allow"] = "deny"
+
     @field_validator("business_timezone")
     @classmethod
     def _known_timezone(cls, value: str) -> str:
@@ -35,6 +42,12 @@ class Settings(BaseSettings):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(f"未知的时区：{value}") from exc
         return value
+
+    @field_validator("openrouter_api_key")
+    @classmethod
+    def _blank_key_is_none(cls, value: SecretStr | None) -> SecretStr | None:
+        key = value.get_secret_value().strip() if value else ""
+        return SecretStr(key) if key else None
 
     @property
     def timezone(self) -> ZoneInfo:
