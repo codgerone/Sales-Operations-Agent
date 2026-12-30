@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from sales_ops.api.app import create_app
 from sales_ops.api.deps import get_session, get_today
@@ -134,6 +134,19 @@ def session(engine: Engine):
         finally:
             s.close()
             outer.rollback()
+
+
+@pytest.fixture
+def sessions(session: Session) -> sessionmaker[Session]:
+    """绑定到测试连接的会话工厂，给自己开会话、自己提交的代码用（LLM 调用记录）。
+
+    它的提交只释放保存点，测试结束时一起回滚。
+    """
+    return sessionmaker(
+        bind=session.connection(),
+        join_transaction_mode="create_savepoint",
+        expire_on_commit=False,
+    )
 
 
 @pytest.fixture

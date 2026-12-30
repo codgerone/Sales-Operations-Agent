@@ -9,7 +9,7 @@ import pytest
 from llm_fakes import FakeProvider, completion
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
 from sqlalchemy import Engine, func, select
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
 from sales_ops.db import create_engine_from, make_session_factory
 from sales_ops.ledger import models as ledger
@@ -44,16 +44,6 @@ TASK = LLMTask(
 )
 GOOD = {"payer": "Acme", "bank_ref": None}
 BAD = {"payer": "Acme 1"}
-
-
-@pytest.fixture
-def sessions(session: Session) -> sessionmaker[Session]:
-    """绑定到测试连接的会话工厂：提交只释放保存点，测试结束时回滚。"""
-    return sessionmaker(
-        bind=session.connection(),
-        join_transaction_mode="create_savepoint",
-        expire_on_commit=False,
-    )
 
 
 @pytest.fixture
