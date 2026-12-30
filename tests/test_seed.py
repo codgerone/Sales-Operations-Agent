@@ -18,9 +18,14 @@ def test_seed_writes_demo_project(session):
     assert written is not None
     project_id = session.scalar(select(m.Project.id).where(m.Project.code == DEMO_PROJECT_CODE))
     assert project_id is not None
-    # 除代码表、order_change（演示订单没有改单）与审计外，每张表都有演示数据
+    # 除代码表、order_change（演示订单没有改单）与审计外，台账的每张表都有演示数据
     not_seeded = {"country", "currency", "order_change", "audit_operation", "audit_change"}
-    assert set(written) == set(m.Base.metadata.tables) - not_seeded
+    ledger = {
+        mapper.local_table.name
+        for mapper in m.Base.registry.mappers
+        if mapper.class_.__module__ == m.__name__
+    }
+    assert set(written) == ledger - not_seeded
     contracts = session.scalars(select(m.Contract).filter_by(project_id=project_id)).all()
     orders = session.scalars(select(m.CustomerOrder).filter_by(project_id=project_id)).all()
     assert len(contracts) == 2 and len(orders) == 2

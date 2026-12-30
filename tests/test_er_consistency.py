@@ -1,6 +1,6 @@
-"""ER 图（docs/business-model.mmd）与数据库模型一致。
+"""ER 图与数据库模型一致：业务模型（docs/business-model.mmd）与系统表（docs/system-model.mmd）。
 
-- ER 图中的每个实体是一张表；模型多出的表只能是 NOT_IN_ER 中列明的（审计，不是业务实体）。
+- 两份图合起来等于数据库的全部表，没有重复。
 - 每个属性是一列，类型一致；PK、FK、UK 标记与模型的主键、外键、唯一约束一致。
 - 模型多出的列只能是 IMPLEMENTATION_COLUMNS 中逐个列明的列。
 """
@@ -8,16 +8,25 @@
 import re
 
 import pytest
-from sqlalchemy import CHAR, BigInteger, Date, Integer, Numeric, Text, UniqueConstraint
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    Date,
+    DateTime,
+    Integer,
+    Numeric,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 
 from sales_ops.config import PROJECT_ROOT
 from sales_ops.db import Base
 from sales_ops.ledger import models  # noqa: F401  注册模型到 Base.metadata
 
-ER_FILE = PROJECT_ROOT / "docs" / "business-model.mmd"
+DOCS = PROJECT_ROOT / "docs"
 
-# ER 图不画、只为实现服务的列：每张表的 created_at，复合外键用的冗余列，聚合根的版本号。
+# 业务模型图不画、只为实现服务的列：每张表的 created_at，复合外键用的冗余列，聚合根的版本号。
 VERSIONED = {
     "project",
     "customer",
@@ -33,8 +42,7 @@ IMPLEMENTATION_COLUMNS = {
     "contract_delivery_line": {"contract_id"},
     "order_delivery_line": {"order_id"},
 }
-ALL_TABLES_EXTRA = {"created_at"}
-NOT_IN_ER = {"audit_operation", "audit_change"}
+CREATED_AT = {"created_at"}  # 系统表图画出这一列，业务模型图不画
 
 ER_TYPES = {
     "bigint": BigInteger,
@@ -43,6 +51,7 @@ ER_TYPES = {
     "char": CHAR,
     "decimal": Numeric,
     "date": Date,
+    "timestamptz": DateTime,
     "jsonb": JSONB,
 }
 
@@ -66,19 +75,23 @@ def parse_er(text: str) -> dict[str, dict[str, tuple[str, set[str]]]]:
     return entities
 
 
-ER = parse_er(ER_FILE.read_text(encoding="utf-8"))
+BUSINESS = parse_er((DOCS / "business-model.mmd").read_text(encoding="utf-8"))
+SYSTEM = parse_er((DOCS / "system-model.mmd").read_text(encoding="utf-8"))
+ER = BUSINESS | SYSTEM
 TABLES = Base.metadata.tables
 ENTITIES = sorted(ER)
 
 
-def test_er_file_is_parsed():
-    assert len(ER) == 28
+def test_er_files_are_parsed():
+    assert len(BUSINESS) == 28
+    assert BUSINESS.keys() & SYSTEM.keys() == set()
     assert ER["contract"]["incoterm"] == ("text", set())
     assert ER["project"]["code"] == ("text", {"UK"})
+    assert ER["audit_change"]["created_at"] == ("timestamptz", set())
 
 
 def test_tables_match_entities():
-    assert set(TABLES) == set(ER) | NOT_IN_ER
+    assert set(TABLES) == set(ER)
 
 
 @pytest.mark.parametrize("table", ENTITIES)
@@ -86,7 +99,7 @@ def test_columns_match_attributes(table):
     columns = set(TABLES[table].columns.keys())
     attributes = set(ER[table])
     assert attributes - columns == set(), "ER 图中有、模型中没有的列"
-    extra = IMPLEMENTATION_COLUMNS.get(table, set()) | ALL_TABLES_EXTRA
+    extra = IMPLEMENTATION_COLUMNS.get(table, set()) | (CREATED_AT if table in BUSINESS else set())
     assert columns - attributes == extra, "模型多出的列须逐个列明"
 
 

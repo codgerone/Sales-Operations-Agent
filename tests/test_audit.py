@@ -273,7 +273,13 @@ def test_api_table_and_id_go_together(client, params, field):
 
 def test_every_table_is_audited_or_exempt():
     assert AUDITED & EXEMPT == set()
-    assert AUDITED | EXEMPT == set(Base.metadata.tables)
+    # 只看台账的表：其他模块的表不归审计管，台账也不知道它们存在
+    ledger = {
+        mapper.local_table.name
+        for mapper in Base.registry.mappers
+        if mapper.class_.__module__ == m.__name__
+    }
+    assert AUDITED | EXEMPT == ledger
 
 
 def test_every_root_and_cascading_child_is_sampled(session):
